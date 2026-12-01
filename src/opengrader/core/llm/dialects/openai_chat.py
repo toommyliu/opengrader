@@ -146,6 +146,12 @@ class OpenAIChatDialect:
                     names.append(name)
         return sorted(set(names))
 
+    def reply_truncated(self, body: dict) -> bool:
+        choices = body.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            return False
+        return choices[0].get("finish_reason") == "length"
+
     def reply_usage(self, body: dict) -> tuple[int | None, int | None]:
         usage = body.get("usage")
         if not isinstance(usage, dict):

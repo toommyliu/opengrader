@@ -43,6 +43,11 @@ RUBRIC_DRAFT_SCHEMA = {
     "required": ["partial_credit", "rationale"],
 }
 
+# The longest reply a rubric draft may be: MAX_DRAFT_ITEMS items, each a short
+# label and a comment of at most _MAX_COMMENT_CHARS, plus a rationale — about
+# 700 tokens at most, with room for a model that thinks first.
+RUBRIC_DRAFT_MAX_TOKENS = 2048
+
 DEFAULT_MAX_SAMPLE_GROUPS = 12
 DEFAULT_MAX_SAMPLE_CHARS = 600
 MAX_DRAFT_ITEMS = 6

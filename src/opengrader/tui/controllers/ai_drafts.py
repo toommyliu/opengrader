@@ -29,11 +29,13 @@ from opengrader.core.grading.draft_grades import (
     draft_grades_for_groups,
 )
 from opengrader.core.grading.llm_grader import (
+    GRADE_SUGGESTION_MAX_TOKENS,
     GRADE_SUGGESTION_SCHEMA,
     RubricChoice,
     format_ai_analysis,
 )
 from opengrader.core.grading.rubric_draft import (
+    RUBRIC_DRAFT_MAX_TOKENS,
     RUBRIC_DRAFT_SCHEMA,
     RubricDraft,
     RubricDraftRequest,
@@ -246,10 +248,12 @@ class AIDraftMixin:
         }
         return IdentityScrubber(by_item.values()), by_item
 
-    def _ai_generate(self, resolved: "ResolvedAI", schema: dict) -> Any:
+    def _ai_generate(self, resolved: "ResolvedAI", schema: dict, max_tokens: int) -> Any:
         """Check readiness, then build the generate callable (worker thread)."""
         app_config.ensure_ready(resolved, purpose="text")
-        return app_config.text_generate(resolved, response_format=schema)
+        return app_config.text_generate(
+            resolved, response_format=schema, max_tokens=max_tokens
+        )
 
     @staticmethod
     def _ai_error_message(exc: BaseException, resolved: "ResolvedAI") -> str:
@@ -357,7 +361,9 @@ class AIDraftMixin:
                     from opengrader.core import egress
 
                     with egress.recording(folder) if folder else nullcontext():
-                        generate = self._ai_generate(resolved, RUBRIC_DRAFT_SCHEMA)
+                        generate = self._ai_generate(
+                            resolved, RUBRIC_DRAFT_SCHEMA, RUBRIC_DRAFT_MAX_TOKENS
+                        )
                         draft = draft_rubric(
                             request, generate=generate, scrub=rubric_scrub
                         )
@@ -637,7 +643,9 @@ class AIDraftMixin:
                     from opengrader.core import egress
 
                     with egress.recording(folder) if folder else nullcontext():
-                        generate = self._ai_generate(resolved, GRADE_SUGGESTION_SCHEMA)
+                        generate = self._ai_generate(
+                            resolved, GRADE_SUGGESTION_SCHEMA, GRADE_SUGGESTION_MAX_TOKENS
+                        )
                         result = draft_grades_for_groups(
                             to_send,
                             prompt=prompt,

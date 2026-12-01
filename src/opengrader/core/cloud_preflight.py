@@ -27,6 +27,12 @@ Cost is estimated from real history when there is any: `core.egress`'s log
 for this submissions folder, then the per-user log beside `config.json`, then
 a documented conservative estimate, in that order — and `None`, honestly,
 when the provider states no pricing at all.
+
+Every request also carries a reply-length limit (`ANSWER_READ_MAX_TOKENS`,
+`GRADE_SUGGESTION_MAX_TOKENS`, `RUBRIC_DRAFT_MAX_TOKENS`), so output cost has
+a hard ceiling: `cost_ceiling` is the same input estimate with every reply
+at its full limit. The average a log reports is never allowed above that
+limit either.
 """
 
 from __future__ import annotations
@@ -71,6 +77,9 @@ class CloudPreflight:
     students: int = 0
     estimated_cost: float | None = None
     cost_basis: str = ""
+    # The estimate with every reply at its length limit: what the output side
+    # can cost at most. None when no limit or no pricing is known.
+    cost_ceiling: float | None = None
     # Categories whose number cannot be known before the run, mapped to a
     # phrase describing what will be sent instead ("one answer image per
     # answer found in 3 submission PDFs"). How many answers a scan holds is
@@ -126,6 +135,11 @@ class CloudPreflight:
             line += f" Estimated cost ${self.estimated_cost:,.2f} ({self.cost_basis})."
         else:
             line += f" Cost could not be estimated ({self.cost_basis})."
+        if self.cost_ceiling is not None:
+            line += (
+                f" Replies are length-limited: at most ${self.cost_ceiling:,.2f} "
+                "even if every reply runs to its limit."
+            )
         return line
 
     def to_dict(self) -> dict[str, Any]:
@@ -137,6 +151,7 @@ class CloudPreflight:
             "students": self.students,
             "estimated_cost": self.estimated_cost,
             "cost_basis": self.cost_basis,
+            "cost_ceiling": self.cost_ceiling,
             "sends_anything": self.sends_anything,
             "statement": self.statement(),
         }
@@ -235,13 +250,24 @@ def _tokens_for_category(
 
 
 def _estimate_cost(
-    resolved: "ResolvedAI", request: "PipelineRequest", counts: dict[str, int]
-) -> tuple[float | None, str]:
+    resolved: "ResolvedAI",
+    request: "PipelineRequest",
+    counts: dict[str, int],
+    max_output: dict[str, float] | None = None,
+) -> tuple[float | None, str, float | None]:
+    """(estimate, its basis, ceiling).
+
+    `max_output` is, per category, the most output tokens its calls may
+    produce in total (calls x each call's reply-length limit). It caps the
+    estimate's average and gives the ceiling; a category without it leaves
+    the ceiling None, since nothing then bounds it.
+    """
     from opengrader.core import app_config, egress
     from opengrader.core.submissions.manifest import resolve_manifest_path
 
+    max_output = max_output or {}
     if not counts:
-        return None, "nothing would be sent"
+        return None, "nothing would be sent", None
 
     folder_log = resolve_manifest_path(request.output_dir, filename=egress.EGRESS_FILENAME)
     user_log = app_config._config_dir() / egress.EGRESS_FILENAME
@@ -250,11 +276,19 @@ def _estimate_cost(
 
     total_input = 0.0
     total_output = 0.0
+    ceiling_output: float | None = 0.0
     bases: list[str] = []
     for category, count in counts.items():
         if count <= 0:
             continue
         (avg_in, avg_out), basis = _tokens_for_category(category, folder_entries, user_entries)
+        limit_total = max_output.get(category)
+        if limit_total is not None:
+            avg_out = min(avg_out, limit_total / count)
+            if ceiling_output is not None:
+                ceiling_output += limit_total
+        else:
+            ceiling_output = None
         total_input += avg_in * count
         total_output += avg_out * count
         if basis not in bases:
@@ -262,11 +296,16 @@ def _estimate_cost(
 
     pricing = resolved.provider.pricing
     if pricing is None or not pricing.stated:
-        return None, "provider pricing not stated"
+        return None, "provider pricing not stated", None
     cost = egress.estimate_cost(total_input, total_output, pricing)
     if cost is None:
-        return None, "provider pricing not stated"
-    return cost, "; ".join(bases) if bases else "provider pricing not stated"
+        return None, "provider pricing not stated", None
+    ceiling = (
+        egress.estimate_cost(total_input, ceiling_output, pricing)
+        if ceiling_output is not None
+        else None
+    )
+    return cost, "; ".join(bases) if bases else "provider pricing not stated", ceiling
 
 
 def plan_cloud_egress(
@@ -281,6 +320,9 @@ def plan_cloud_egress(
     from "no cloud provider" if it needs to.
     """
     from opengrader.core import app_config
+    from opengrader.core.grading.llm_grader import GRADE_SUGGESTION_MAX_TOKENS
+    from opengrader.core.grading.rubric_draft import RUBRIC_DRAFT_MAX_TOKENS
+    from opengrader.core.ocr.vision_prompts import ANSWER_READ_MAX_TOKENS
     from opengrader.core.pipeline import (
         STAGE_AUTO_GRADE,
         STAGE_DRAFT_RUBRICS,
@@ -299,6 +341,12 @@ def plan_cloud_egress(
 
     plans = {plan.stage: plan for plan in plan_pipeline(request)}
     counts: dict[str, int] = {}
+    # Per category, the most output tokens its calls may produce in total.
+    max_output: dict[str, float] = {}
+
+    def _add(category: str, calls: int, limit: int) -> None:
+        counts[category] = counts.get(category, 0) + calls
+        max_output[category] = max_output.get(category, 0.0) + calls * limit
 
     extract_plan = plans.get(STAGE_EXTRACT)
     # plan_pipeline always marks STAGE_EXTRACT as "will run": extraction
@@ -335,7 +383,7 @@ def plan_cloud_egress(
         and read_handwriting
     ):
         if students:
-            counts["answer-image"] = students * per_student
+            _add("answer-image", students * per_student, ANSWER_READ_MAX_TOKENS)
         if not (students and per_student_known):
             # Without both the number of submissions and the number of
             # questions, any figure would be a guess presented as a count.
@@ -348,19 +396,21 @@ def plan_cloud_egress(
         # partial credit are skipped at run time, so this is an upper bound.
         ceiling = _draft_call_ceiling(request)
         if ceiling:
-            counts["graded-text"] = counts.get("graded-text", 0) + ceiling
+            _add("graded-text", ceiling, RUBRIC_DRAFT_MAX_TOKENS)
 
     grade_plan = plans.get(STAGE_AUTO_GRADE)
     grade_written = request.llm.grade_written or current.grade_written
     if grade_plan is not None and grade_plan.will_run and grade_written:
         if students:
-            counts["graded-text"] = counts.get("graded-text", 0) + students * per_student
+            _add("graded-text", students * per_student, GRADE_SUGGESTION_MAX_TOKENS)
         if not (students and per_student_known):
             uncounted["graded-text"] = (
                 f"one graded-text call per written answer AI-graded in {where}"
             )
 
-    estimated_cost, cost_basis = _estimate_cost(current, request, counts)
+    estimated_cost, cost_basis, cost_ceiling = _estimate_cost(
+        current, request, counts, max_output
+    )
     if current.escalate_only and counts.get("answer-image"):
         cost_basis = (
             f"up to {counts['answer-image']} answer images (escalate-only sends only "
@@ -374,6 +424,7 @@ def plan_cloud_egress(
         students=students,
         estimated_cost=estimated_cost,
         cost_basis=cost_basis,
+        cost_ceiling=cost_ceiling,
         uncounted=uncounted,
     )
 

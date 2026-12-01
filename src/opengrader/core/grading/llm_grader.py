@@ -25,6 +25,12 @@ GRADE_SUGGESTION_SCHEMA = {
     "required": ["rubric_labels", "confidence", "rationale"],
 }
 
+# The longest reply a grade suggestion may be: a few rubric labels, a number
+# and a sentence or two of rationale need about 150 tokens. The rest is room
+# for a model that thinks before answering, and the cap is what stops a model
+# stuck repeating itself from running up a bill.
+GRADE_SUGGESTION_MAX_TOKENS = 1024
+
 _RESPONSE_OPEN = "<<<STUDENT_RESPONSE"
 _RESPONSE_CLOSE = "STUDENT_RESPONSE>>>"
 

@@ -79,6 +79,9 @@ class OllamaDialect:
                     names.append(name)
         return sorted(set(names))
 
+    def reply_truncated(self, body: dict) -> bool:
+        return body.get("done_reason") == "length"
+
     def reply_usage(self, body: dict) -> tuple[int | None, int | None]:
         try:
             input_tokens = int(body.get("prompt_eval_count", 0)) or None

@@ -135,6 +135,15 @@ class Dialect(Protocol):
         """Model ids out of a parsed model-list response."""
         ...
 
+    def reply_truncated(self, body: dict) -> bool:
+        """Whether the reply stopped because it hit the request's length limit.
+
+        False when the body does not say (an older server, a gateway that
+        drops the field): a cut-off reply is then caught, as before, by the
+        caller's JSON parsing. Never raises.
+        """
+        ...
+
     def reply_usage(self, body: dict) -> tuple[int | None, int | None]:
         """Extract token counts from a reply body.
 

@@ -21,6 +21,7 @@ from opengrader.core.concurrency import (
 from opengrader.core.export.gradebook import discover_submission_paths
 from opengrader.core.grading.llm_grader import GenerateFn
 from opengrader.core.grading.rubric_draft import (
+    RUBRIC_DRAFT_MAX_TOKENS,
     RUBRIC_DRAFT_SCHEMA,
     RubricDraft,
     RubricDraftRequest,
@@ -364,7 +365,11 @@ def command(
             except app_config.AIUnavailableError as exc:
                 err(f"Error: {exc}")
                 sys.exit(1)
-            generate = app_config.text_generate(resolved, response_format=RUBRIC_DRAFT_SCHEMA)
+            generate = app_config.text_generate(
+                resolved,
+                response_format=RUBRIC_DRAFT_SCHEMA,
+                max_tokens=RUBRIC_DRAFT_MAX_TOKENS,
+            )
         say(f"Drafting rubrics for {len(to_draft)} question(s) (model={resolved.text_model}).")
 
     from opengrader.core import egress

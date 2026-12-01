@@ -83,7 +83,7 @@ def cloud(monkeypatch):
     def _reader_factory(resolved):
         return reader
 
-    def _generate_factory(resolved, *, response_format=None):
+    def _generate_factory(resolved, *, response_format=None, max_tokens=None):
         def _call(prompt: str) -> str:
             sent.append(prompt)
             usage.record_last(50, 3)

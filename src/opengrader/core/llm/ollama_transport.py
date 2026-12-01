@@ -21,6 +21,7 @@ from urllib import request  # noqa: F401 - patched by tests, see above
 
 from . import transport
 from .dialects.ollama import DIALECT as _OLLAMA
+from .errors import ResponseTooLong, response_too_long
 from .transport import ErrorFactory, parse_json_object
 
 __all__ = [
@@ -103,5 +104,7 @@ def generate_raw(
     reported = _OLLAMA.error_text(parsed)
     if reported:
         raise error_factory(transport.redact(reported))
+    if _OLLAMA.reply_truncated(parsed):
+        raise ResponseTooLong(transport.redact(response_too_long(_SERVICE, num_predict)))
     return _OLLAMA.reply_text(parsed)
 

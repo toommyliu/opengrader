@@ -15,6 +15,7 @@ from opengrader.core import app_config
 from opengrader.core.grading.answer_cache import AnswerGradeCache
 from opengrader.core.grading.rubric_draft import has_partial_credit_items
 from opengrader.core.grading.llm_grader import (
+    GRADE_SUGGESTION_MAX_TOKENS,
     GRADE_SUGGESTION_SCHEMA,
     GenerateFn,
 )
@@ -323,7 +324,9 @@ def command(
             print(f"Error: {exc}", file=sys.stderr)
             sys.exit(1)
         llm_generate = app_config.text_generate(
-            resolved, response_format=GRADE_SUGGESTION_SCHEMA
+            resolved,
+            response_format=GRADE_SUGGESTION_SCHEMA,
+            max_tokens=GRADE_SUGGESTION_MAX_TOKENS,
         )
         llm_model = resolved.text_model
         llm_provider = resolved.provider.name

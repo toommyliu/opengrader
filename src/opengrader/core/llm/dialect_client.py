@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 
 from . import transport, usage
 from .dialects import get_dialect
-from .errors import LLMError
+from .errors import LLMError, ResponseTooLong, response_too_long
 
 __all__ = ["DialectConfig", "generate", "list_models"]
 
@@ -53,13 +53,14 @@ def generate(
     error_factory: transport.ErrorFactory = LLMError,
 ) -> str:
     dialect = get_dialect(config.dialect)
+    limit = num_predict if num_predict is not None else config.num_predict
     body = dialect.build_body(
         model=config.model,
         prompt=prompt,
         system_prompt=system_prompt,
         images=images,
         response_schema=response_format,
-        num_predict=num_predict if num_predict is not None else config.num_predict,
+        num_predict=limit,
         keep_alive=keep_alive if keep_alive is not None else config.keep_alive,
         options=options,
     )
@@ -75,7 +76,10 @@ def generate(
     reported = dialect.error_text(parsed)
     if reported:
         raise error_factory(transport.redact(reported))
+    # Recorded before the length check: a cut-off reply's tokens were spent.
     usage.record_last(*dialect.reply_usage(parsed))
+    if dialect.reply_truncated(parsed):
+        raise ResponseTooLong(transport.redact(response_too_long(config.service, limit)))
     return dialect.reply_text(parsed)
 
 

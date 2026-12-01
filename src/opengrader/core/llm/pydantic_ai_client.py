@@ -51,7 +51,7 @@ from typing import Any
 
 from . import transport
 from .dialects.base import media_type_for
-from .errors import LLMError
+from .errors import LLMError, ResponseTooLong, response_too_long
 from .transport import parse_retry_after
 
 __all__ = ["PydanticAIConfig", "build_model", "generate"]
@@ -239,6 +239,36 @@ def _run_sync_safely(agent: Any, user_prompt: Any) -> Any:
         return pool.submit(agent.run_sync, user_prompt).result()
 
 
+class _CutOff(Exception):
+    """Raised inside a run to stop it after a reply that hit max_tokens."""
+
+
+def _stop_after_cut_off(messages: list[Any]) -> list[Any]:
+    """A history processor: refuse to send a follow-up to a cut-off reply.
+
+    When a structured reply is cut off mid-JSON, Pydantic AI's first move is
+    an output retry — a second, full-price request asking the model to fix
+    its JSON, which the same limit cuts off again. This runs before every
+    model request and ends the run there instead.
+    """
+    from pydantic_ai.messages import ModelResponse
+
+    if any(
+        isinstance(message, ModelResponse) and message.finish_reason == "length"
+        for message in messages
+    ):
+        raise _CutOff()
+    return messages
+
+
+def _cut_off_guard() -> list[Any]:
+    try:
+        from pydantic_ai.capabilities import ProcessHistory
+    except ImportError:  # an older 2.x: the retry happens, then IncompleteToolCall
+        return []
+    return [ProcessHistory(_stop_after_cut_off)]
+
+
 def _run_once(
     config: PydanticAIConfig,
     *,
@@ -247,7 +277,7 @@ def _run_once(
     images: list[str] | None,
     response_schema: dict | None,
     num_predict: int | None,
-) -> tuple[str, Any]:
+) -> tuple[str, Any, bool]:
     from pydantic_ai import Agent, BinaryContent, StructuredDict
 
     model = build_model(config)
@@ -265,6 +295,7 @@ def _run_once(
         output_type=output_type,
         system_prompt=system_prompt or (),
         model_settings=settings,
+        capabilities=_cut_off_guard(),
     )
     agent.instrument = False  # no Logfire/instrumentation of any kind
 
@@ -280,7 +311,26 @@ def _run_once(
     result = _run_sync_safely(agent, user_prompt)
     output = result.output
     text = json.dumps(output) if isinstance(output, dict) else str(output)
-    return text, result.usage
+    # A plain-text reply cut off at max_tokens comes back as ordinary output;
+    # only the finish reason says it is incomplete.
+    truncated = getattr(getattr(result, "response", None), "finish_reason", None) == "length"
+    return text, result.usage, truncated
+
+
+def _hit_token_limit(exc: BaseException) -> bool:
+    """Pydantic AI's own report of a reply cut off at max_tokens.
+
+    A structured reply cut off mid-JSON raises `IncompleteToolCall`; one cut
+    off before any output raises `UnexpectedModelBehavior` naming the token
+    limit. Both mean the same thing as a `finish_reason` of "length".
+    """
+    try:
+        from pydantic_ai.exceptions import IncompleteToolCall, UnexpectedModelBehavior
+    except ImportError:  # pragma: no cover - unreachable once build_model succeeded once
+        return False
+    if isinstance(exc, (IncompleteToolCall, _CutOff)):
+        return True
+    return isinstance(exc, UnexpectedModelBehavior) and "token limit" in str(exc)
 
 
 def _truncate(text: str) -> str:
@@ -365,7 +415,7 @@ def generate(
     for attempt in range(1, attempts + 1):
         try:
             with transport.concurrency_slot():
-                text, run_usage = _run_once(
+                text, run_usage, truncated = _run_once(
                     config,
                     prompt=prompt,
                     system_prompt=system_prompt,
@@ -374,6 +424,11 @@ def generate(
                     num_predict=num_predict,
                 )
         except Exception as exc:  # noqa: BLE001 - every SDK exception funnels through here
+            if _hit_token_limit(exc):
+                # Not retried: the same limit cuts the same reply off again.
+                raise ResponseTooLong(
+                    transport.redact(response_too_long(config.service, num_predict))
+                ) from None
             retryable, detail = _classify(exc)
             last_message = f"{config.service}: {detail}"
             if retryable and attempt < attempts:
@@ -392,6 +447,10 @@ def generate(
                 from . import usage as usage_module
 
                 usage_module.record_last(run_usage.input_tokens, run_usage.output_tokens)
+            if truncated:
+                raise ResponseTooLong(
+                    transport.redact(response_too_long(config.service, num_predict))
+                )
             return text
 
     raise LLMError(transport.redact(last_message))  # pragma: no cover - loop always returns/raises

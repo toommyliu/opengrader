@@ -42,6 +42,18 @@ MAX_SUGGESTED_ANSWERS = 4
 _MAX_ANSWER_CHARS = 200
 _MAX_PROMPT_CHARS = 1200
 
+# One call asks about every empty question, so the reply grows with the key:
+# a short answer written a few ways is well under 96 tokens a question.
+_ANSWER_SUGGEST_BASE_TOKENS = 256
+_ANSWER_SUGGEST_TOKENS_PER_QUESTION = 96
+MAX_ANSWER_SUGGEST_TOKENS = 8192
+
+
+def answer_suggest_max_tokens(questions: int) -> int:
+    """The reply-length limit for one `suggest_answers` call about `questions` questions."""
+    wanted = _ANSWER_SUGGEST_BASE_TOKENS + _ANSWER_SUGGEST_TOKENS_PER_QUESTION * max(1, questions)
+    return min(wanted, MAX_ANSWER_SUGGEST_TOKENS)
+
 
 def build_answer_prompt(fields: Sequence[AnswerField], *, title: str = "") -> str:
     lines = [

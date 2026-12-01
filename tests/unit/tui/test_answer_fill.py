@@ -324,7 +324,8 @@ def _ai(monkeypatch, *, ready: bool = True, reply=None, error: str = "") -> list
 
     prompts: list[str] = []
 
-    def generate_for(_resolved):  # noqa: ANN001, ANN202
+    def generate_for(_resolved, *, questions: int):  # noqa: ANN001, ANN202
+        assert questions > 0  # the reply limit is sized from it
         def generate(prompt: str) -> str:
             prompts.append(prompt)
             if error:
@@ -514,8 +515,8 @@ def test_the_ai_button_is_offered_only_for_a_local_ai_that_is_answering(monkeypa
 
 def test_asking_a_local_ai_that_is_not_running_says_so_and_starts_nothing(monkeypatch) -> None:  # noqa: ANN001
     resolved, _checked = _local(monkeypatch, answering=True)
-    assert answer_fill_screen.ai_generate(resolved) == "the model"
+    assert answer_fill_screen.ai_generate(resolved, questions=3) == "the model"
 
     resolved, _checked = _local(monkeypatch, answering=False)
     with pytest.raises(RuntimeError, match="Could not reach"):
-        answer_fill_screen.ai_generate(resolved)
+        answer_fill_screen.ai_generate(resolved, questions=3)

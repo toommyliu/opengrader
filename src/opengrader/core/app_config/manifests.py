@@ -632,15 +632,20 @@ def _pydantic_ai_vision_reader(resolved: Any) -> Any:
 
 
 def _pydantic_ai_text_generate(
-    resolved: Any, *, response_format: dict | None = None
+    resolved: Any, *, response_format: dict | None = None, max_tokens: int | None = None
 ):
+    from opengrader.core.app_config import DEFAULT_TEXT_MAX_TOKENS
     from opengrader.core.llm import pydantic_ai_client
 
     config = _pydantic_ai_text_config(resolved)
+    limit = max_tokens if max_tokens is not None else DEFAULT_TEXT_MAX_TOKENS
 
     def _call(prompt: str) -> str:
         return pydantic_ai_client.generate(
-            config=config, prompt=prompt, response_schema=response_format
+            config=config,
+            prompt=prompt,
+            response_schema=response_format,
+            num_predict=limit,
         )
 
     return _call

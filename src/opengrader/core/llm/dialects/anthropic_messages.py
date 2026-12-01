@@ -138,6 +138,9 @@ class AnthropicMessagesDialect:
                     names.append(name)
         return sorted(set(names))
 
+    def reply_truncated(self, body: dict) -> bool:
+        return body.get("stop_reason") == "max_tokens"
+
     def reply_usage(self, body: dict) -> tuple[int | None, int | None]:
         usage = body.get("usage")
         if not isinstance(usage, dict):

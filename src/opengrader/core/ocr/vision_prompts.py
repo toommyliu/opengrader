@@ -13,6 +13,7 @@ from .constants import SUBSCRIPT_TRANSLATION
 from .vision_reader import FieldKind, TitleMetadataResult
 
 __all__ = [
+    "ANSWER_READ_MAX_TOKENS",
     "VisionRequest",
     "image_to_base64",
     "field_text_request",
@@ -26,6 +27,12 @@ __all__ = [
     "page_number_request",
     "parse_page_number",
 ]
+
+
+# The reply-length limit for reading one answer crop (handwriting, or a
+# printed prompt plus the answer). Also the per-image output ceiling the cloud
+# cost pre-flight uses.
+ANSWER_READ_MAX_TOKENS = 2048
 
 
 @dataclass(frozen=True)
@@ -242,7 +249,7 @@ def question_prompt_and_answer_request(*, math_latex: bool = False) -> VisionReq
     return VisionRequest(
         prompt=prompt,
         response_schema=_QUESTION_PROMPT_AND_ANSWER_SCHEMA,
-        num_predict=2048,
+        num_predict=ANSWER_READ_MAX_TOKENS,
         system_prompt=TRANSCRIPTION_SYSTEM,
     )
 
@@ -263,7 +270,7 @@ def handwriting_only_request(*, math_latex: bool = False) -> VisionRequest:
     if math_latex:
         prompt += "Write visible mathematical notation as LaTeX inside $...$ or $$...$$, without changing ordinary prose. "
     prompt += 'Return only JSON with one string field: {"text":"..."}.'
-    return VisionRequest(prompt=prompt, response_schema=_HANDWRITING_SCHEMA, num_predict=2048, system_prompt=TRANSCRIPTION_SYSTEM)
+    return VisionRequest(prompt=prompt, response_schema=_HANDWRITING_SCHEMA, num_predict=ANSWER_READ_MAX_TOKENS, system_prompt=TRANSCRIPTION_SYSTEM)
 
 
 def parse_handwriting_only(raw: str) -> str:

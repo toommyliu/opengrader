@@ -7,6 +7,7 @@ Grade paper assignments on your own computer. Print an assignment, scan the stac
 ## Quick Links
 
 - [Install guide](packaging/README.md)
+- [Helpful links](packaging/README.md#helpful-links)
 - [Install video](#install-video)
 - [Demo video](#demo)
 - [Running the Prototype](#running-the-prototype)
@@ -57,7 +58,7 @@ Grading paper by hand is slow, and Gradescope and similar tools are paid cloud s
 
 - Windows and Linux installers exist but haven't been run on real machines. macOS is the tested platform.
 - Google sign-in and shared web workspaces work but no real course staff has used them yet.
-- Cloud AI works but answer crops are not yet masked before sending.
+- Cloud AI works, and answer crops have names, IDs, and QR codes painted out before they are sent. A crop that can't be cleared stays on this computer.
 - Handwritten math recognition (`math` extra) is experimental.
 
 ### Left for the Expo
@@ -112,7 +113,7 @@ Grades live in one of two places. A plain class folder saves them into each stud
 | --- | --- | --- |
 | macOS (tested), Windows or Linux (untested) | | Everything |
 | [Python](https://www.python.org/) | 3.12 exactly; `uv` installs it | Everything |
-| [uv](https://docs.astral.sh/uv/) | 0.5+ (tested on 0.12) | Everything |
+| [uv](https://docs.astral.sh/uv/) | 0.5+ (tested on 0.13) | Everything |
 | [Git](https://git-scm.com/) | any | Cloning |
 | [Tesseract OCR](https://tesseract-ocr.github.io/tessdoc/Installation.html) | 5.x (tested on 5.5) | Reading scans. Without it, answers come out empty. |
 | [Node.js](https://nodejs.org/) | 22+ (CI uses 24) | Building the web app |
@@ -122,6 +123,8 @@ Grades live in one of two places. A plain class folder saves them into each stud
 | Google Cloud OAuth client | | Optional sign-in for a hosted web app |
 
 Any recent laptop can grade. Local AI wants 16 GB of RAM.
+
+Where to download each tool, and which terminals show scanned answers as pictures: [Helpful links](packaging/README.md#helpful-links).
 
 ## Installation
 
@@ -242,7 +245,7 @@ More how-tos:
 uv run pytest
 ```
 
-This runs about 280 test files in `tests/unit/`, using the scanned quizzes in `samples/` as fixtures. The browser tests drive the built web app in Chromium:
+This runs about 305 test files in `tests/unit/`, using the scanned quizzes in `samples/` as fixtures. The browser tests drive the built web app in Chromium:
 
 ```bash
 uv run --group browser playwright install chromium
@@ -253,13 +256,13 @@ GitHub Actions runs both on every push and pull request to `main` ([workflow](.g
 
 | Folder | Files | Covers |
 | --- | --- | --- |
-| `tests/unit/core/` | 131 | Answer-key parsing, scoring, PDF generation, splitting, extraction, auto-grading, AI safeguards (no names sent to the cloud), exports, backups, encryption |
-| `tests/unit/tui/` | 74 | The terminal app driven headlessly: key bindings, grading flow, screens, startup time |
+| `tests/unit/core/` | 147 | Answer-key parsing, scoring, PDF generation, splitting, extraction, auto-grading, AI safeguards (no names sent to the cloud), exports, backups, encryption |
+| `tests/unit/tui/` | 77 | The terminal app driven headlessly: key bindings, grading flow, screens, startup time |
 | `tests/unit/cli/` | 37 | Each command's flags and output |
-| `tests/unit/server/` | 21 | The local service's API, workspaces, sign-in |
-| `tests/unit/ocr/` | 15 | Page layout detection, OCR, QR codes, bubble sheets |
-| `tests/unit/packaging/` | 5 | Installers, launchers, bundled dependencies |
-| `browser_tests/` | 26 tests | Scan upload, answer-key import, saving and syncing grades across tabs, anonymous grading, save conflicts, CSV export, AI rubric and grade drafts |
+| `tests/unit/server/` | 23 | The local service's API, workspaces, sign-in |
+| `tests/unit/ocr/` | 16 | Page layout detection, OCR, QR codes, bubble sheets |
+| `tests/unit/packaging/` | 6 | Installers, launchers, bundled dependencies |
+| `browser_tests/` | 27 tests | Scan upload, answer-key import, saving and syncing grades across tabs, anonymous grading, save conflicts, CSV export, AI rubric and grade drafts |
 
 ## Demo
 
@@ -297,7 +300,8 @@ Before the Project Expo on December 11:
 
 - [ ] Run the Windows and Linux installers on real machines and fix what breaks.
 - [ ] Grade a real quiz with several TAs on a shared web workspace with Google sign-in.
-- [ ] Mask the name and ID area out of answer crops before any cloud request, and cap model response size.
+- [x] Mask the name and ID area out of answer crops before any cloud request.
+- [x] Cap model response size: every AI request has a reply-length limit, a cut-off reply is never used, and the cloud cost estimate also gives the worst case, with every reply at its limit.
 - [ ] Measure how often handwriting reading and AI grade suggestions agree with human graders, using `opengrader llm-eval` and `opengrader transcribe-eval`.
 - [ ] Build a one-click demo folder, record an updated video, and make the poster.
 

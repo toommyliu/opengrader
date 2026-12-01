@@ -29,7 +29,11 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, Static, TextArea
 
 from opengrader.core import app_config
-from opengrader.core.qa_file.answer_suggest import ANSWER_SUGGEST_SCHEMA, suggest_answers
+from opengrader.core.qa_file.answer_suggest import (
+    ANSWER_SUGGEST_SCHEMA,
+    answer_suggest_max_tokens,
+    suggest_answers,
+)
 from opengrader.core.qa_file.answers import AnswerField, answer_fields, apply_answers
 from opengrader.tui.external_viewer import ExternalViewerError, open_in_text_editor
 from opengrader.tui.ui import button_roles
@@ -66,14 +70,21 @@ def ai_suggest_ready() -> bool:
         return False
 
 
-def ai_generate(resolved: "app_config.ResolvedAI") -> Callable[[str], str]:
+def ai_generate(
+    resolved: "app_config.ResolvedAI", *, questions: int
+) -> Callable[[str], str]:
     """The guarded call to the configured text model (worker thread).
 
     A local AI that is not running, or lacks the model, is reported by
-    `ensure_ready`; nothing is started or downloaded from a form.
+    `ensure_ready`; nothing is started or downloaded from a form. One call
+    asks about all `questions`, so its reply-length limit grows with them.
     """
     app_config.ensure_ready(resolved, purpose="text")
-    return app_config.text_generate(resolved, response_format=ANSWER_SUGGEST_SCHEMA)
+    return app_config.text_generate(
+        resolved,
+        response_format=ANSWER_SUGGEST_SCHEMA,
+        max_tokens=answer_suggest_max_tokens(questions),
+    )
 
 
 class AnswerFillScreen(OutlineButtons, ModalScreen[bool]):
@@ -322,7 +333,7 @@ class AnswerFillScreen(OutlineButtons, ModalScreen[bool]):
         try:
             # Recorded beside the answer key, like Create answer key's own calls.
             with egress.recording(self._path.parent):
-                generate = ai_generate(resolved)
+                generate = ai_generate(resolved, questions=len(wanted))
                 self.app.call_from_thread(
                     self._ai_status, f"Asking the AI about {len(wanted)} question(s)…"
                 )

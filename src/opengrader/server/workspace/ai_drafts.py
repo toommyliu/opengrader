@@ -18,12 +18,14 @@ from opengrader.core.grading.automated import JOURNAL_ACTOR_LLM
 from opengrader.core.grading.draft_grades import draft_grades_for_groups
 from opengrader.core.grading.edits import GradeEdit
 from opengrader.core.grading.llm_grader import (
+    GRADE_SUGGESTION_MAX_TOKENS,
     GRADE_SUGGESTION_SCHEMA,
     RubricChoice,
     confirm_ai_analysis,
     format_ai_analysis,
 )
 from opengrader.core.grading.rubric_draft import (
+    RUBRIC_DRAFT_MAX_TOKENS,
     RUBRIC_DRAFT_SCHEMA,
     RubricDraftError,
     RubricDraftRequest,
@@ -401,7 +403,9 @@ def add_ai_draft_routes(
                 samples=samples,
             )
             generate = app_config.text_generate(
-                resolved, response_format=RUBRIC_DRAFT_SCHEMA
+                resolved,
+                response_format=RUBRIC_DRAFT_SCHEMA,
+                max_tokens=RUBRIC_DRAFT_MAX_TOKENS,
             )
             identities, own = _roster(workspace, assignment_id)
             scrub = identities.for_students(
@@ -523,7 +527,9 @@ def add_ai_draft_routes(
         try:
             app_config.ensure_ready(resolved, purpose="text")
             generate = app_config.text_generate(
-                resolved, response_format=GRADE_SUGGESTION_SCHEMA
+                resolved,
+                response_format=GRADE_SUGGESTION_SCHEMA,
+                max_tokens=GRADE_SUGGESTION_MAX_TOKENS,
             )
             reader = None
             with lock:

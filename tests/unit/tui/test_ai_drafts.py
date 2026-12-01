@@ -151,7 +151,7 @@ class FakeModel:
         self._reply = reply
         self._gate = gate
 
-    def factory(self, resolved, response_format=None):  # noqa: ANN001, ANN201
+    def factory(self, resolved, response_format=None, max_tokens=None):  # noqa: ANN001, ANN201
         self.formats.append(response_format)
         return self
 

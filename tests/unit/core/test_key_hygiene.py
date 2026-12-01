@@ -281,7 +281,7 @@ def test_config_json_after_cloud_consent_grant_has_no_key(
     def _reader_factory(resolved):
         return reader
 
-    def _generate_factory(resolved, *, response_format=None):
+    def _generate_factory(resolved, *, response_format=None, max_tokens=None):
         def _call(prompt: str) -> str:
             sent.append(prompt)
             return '{"score": 1}'

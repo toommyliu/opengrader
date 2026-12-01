@@ -84,6 +84,7 @@ __all__ = [
     "settings_path",
     "text_config",
     "text_generate",
+    "DEFAULT_TEXT_MAX_TOKENS",
     "vision_config",
     "vision_reader",
     "manifest_problems",
@@ -106,6 +107,12 @@ DEFAULT_HOST = "http://127.0.0.1:11434"
 # defaults all read these two lines.
 DEFAULT_VISION_MODEL = "qwen3.5:9b"
 DEFAULT_TEXT_MODEL = "qwen2.5vl:7b"
+
+# The reply-length limit for a grading-text request whose caller names none
+# (the connection test, anything added later). Every task that sends real
+# work passes its own: GRADE_SUGGESTION_MAX_TOKENS, RUBRIC_DRAFT_MAX_TOKENS,
+# answer_suggest_max_tokens(). No text request goes out without a limit.
+DEFAULT_TEXT_MAX_TOKENS = 512
 DEFAULT_TIMEOUT_SECONDS = 120.0
 
 DEFAULT_MIN_CONFIDENCE = 0.7
@@ -244,14 +251,22 @@ def _ollama_vision_reader(resolved: "ResolvedAI") -> Any:
 
 
 def _ollama_text_generate(
-    resolved: "ResolvedAI", *, response_format: dict | None = None
+    resolved: "ResolvedAI",
+    *,
+    response_format: dict | None = None,
+    max_tokens: int = DEFAULT_TEXT_MAX_TOKENS,
 ) -> Callable[[str], str]:
     from opengrader.core.llm import generate
 
     config = _ollama_text_config(resolved)
 
     def _call(prompt: str) -> str:
-        return generate(prompt=prompt, config=config, response_format=response_format)
+        return generate(
+            prompt=prompt,
+            config=config,
+            response_format=response_format,
+            num_predict=max_tokens,
+        )
 
     return _call
 
@@ -291,14 +306,22 @@ def _dialect_list_models(resolved: "ResolvedAI") -> list[str]:
 
 
 def _dialect_text_generate(
-    resolved: "ResolvedAI", *, response_format: dict | None = None
+    resolved: "ResolvedAI",
+    *,
+    response_format: dict | None = None,
+    max_tokens: int = DEFAULT_TEXT_MAX_TOKENS,
 ) -> Callable[[str], str]:
     from opengrader.core.llm.dialect_client import generate
 
     config = _dialect_text_config(resolved)
 
     def _call(prompt: str) -> str:
-        return generate(config=config, prompt=prompt, response_format=response_format)
+        return generate(
+            config=config,
+            prompt=prompt,
+            response_format=response_format,
+            num_predict=max_tokens,
+        )
 
     return _call
 
@@ -1129,6 +1152,8 @@ class GuardedGenerate:
     host: str
     cloud: bool
     restricted: bool = False
+    # The reply-length limit the provider was told; see DEFAULT_TEXT_MAX_TOKENS.
+    max_tokens: int = DEFAULT_TEXT_MAX_TOKENS
 
     def __call__(self, prompt: str, *args: Any, **kwargs: Any) -> str:
         is_test = prompt == _connection_test_prompt()
@@ -1158,21 +1183,32 @@ def text_config(resolved: ResolvedAI | None = None) -> Any:
 
 
 def text_generate(
-    resolved: ResolvedAI | None = None, *, response_format: dict | None = None
+    resolved: ResolvedAI | None = None,
+    *,
+    response_format: dict | None = None,
+    max_tokens: int | None = None,
 ) -> Callable[[str], str]:
     """A `GenerateFn` for grading. Raises CloudConsentRequired / CloudDisabledError
-    for a cloud host without consent, or while the cloud kill switch is set."""
+    for a cloud host without consent, or while the cloud kill switch is set.
+
+    `max_tokens` is the longest reply the provider may send — pass the task's
+    own limit (it lives beside the task's response schema). Left out, it is
+    DEFAULT_TEXT_MAX_TOKENS: every request carries one. A reply cut off at it
+    raises `ResponseTooLong` (an `LLMError`) instead of being returned.
+    """
     current = resolved if resolved is not None else resolve()
     restricted = _require_clearance(current, allow_probe=True)
     factory = _factory(
         current, "text_generate_factory", _dialect_text_generate, "text client"
     )
+    limit = max_tokens if max_tokens is not None else DEFAULT_TEXT_MAX_TOKENS
     return GuardedGenerate(
-        call=factory(current, response_format=response_format),
+        call=factory(current, response_format=response_format, max_tokens=limit),
         provider=current.provider.name,
         host=current.host,
         cloud=current.kind == "cloud",
         restricted=restricted,
+        max_tokens=limit,
     )
 
 
@@ -1472,9 +1508,16 @@ def measure_generate_latency(
         )
     call = generate if generate is not None else _generate_for(cfg)
 
+    from opengrader.core.llm.errors import ResponseTooLong
+
     start = time.perf_counter()
     try:
-        call(config=cfg, prompt=prompt, num_predict=8)
+        try:
+            call(config=cfg, prompt=prompt, num_predict=8)
+        except ResponseTooLong:
+            # Eight tokens is a limit chosen to be hit: the model answered,
+            # which is all this times.
+            pass
         elapsed = time.perf_counter() - start
     except Exception as exc:  # noqa: BLE001
         return LatencyMeasurement(

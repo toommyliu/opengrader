@@ -27,7 +27,11 @@ from opengrader.core.grading.evaluation import (
     select_eval_targets,
     spread_targets,
 )
-from opengrader.core.grading.llm_grader import GRADE_SUGGESTION_SCHEMA, GenerateFn
+from opengrader.core.grading.llm_grader import (
+    GRADE_SUGGESTION_MAX_TOKENS,
+    GRADE_SUGGESTION_SCHEMA,
+    GenerateFn,
+)
 from opengrader.core.grading.solutions import (
     MIN_TRUSTED_TRANSCRIPTION_CONFIDENCE,
     solution_entries_for_submission,
@@ -459,7 +463,11 @@ def _default_generate_factory(
                 file=sys.stderr,
             )
             sys.exit(2)
-        return app_config.text_generate(resolved, response_format=GRADE_SUGGESTION_SCHEMA)
+        return app_config.text_generate(
+            resolved,
+            response_format=GRADE_SUGGESTION_SCHEMA,
+            max_tokens=GRADE_SUGGESTION_MAX_TOKENS,
+        )
 
     return factory
 
