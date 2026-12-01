@@ -163,6 +163,10 @@ class StudentSubmissionGradeUpdate:
     # separate field); only meaningful when response_source is also set on this
     # update. clear_response_source drops both.
     response_provider: str | None = None
+    # Where the answer is (a cut moved by a person): the crop, relative to the
+    # submission's folder, and the pages and boxes it was taken from.
+    response_image_path: str | None = None
+    source_segments: tuple[QuestionSourceSegment, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -742,6 +746,20 @@ def update_student_submission_markdown(
 
     start, end = block_range
     block = lines[start:end]
+    if update.response_image_path is not None:
+        _upsert_question_field(
+            block,
+            field_name="Response image",
+            value=f"![{update.question_id} response]({update.response_image_path})",
+            after_fields=("Prompt", "Question type"),
+        )
+    if update.source_segments is not None:
+        _upsert_question_field(
+            block,
+            field_name="Source segments",
+            value=_format_source_segments(update.source_segments),
+            after_fields=("Response image", "Prompt"),
+        )
     if update.clear_response_source:
         _remove_question_field(block, "Read by")
     elif update.response_source is not None:
@@ -1836,6 +1854,14 @@ def build_student_submission_document(
 
     student_name = fields_by_id.get("student_name", "")
     student_id = fields_by_id.get("student_id", "")
+    if getattr(active_vision_reader, "cloud", False):
+        # The name and ID are read before the answers here, so a cloud reader
+        # can be told whose crops follow: it paints them out of each answer
+        # crop before sending it (`GuardedVisionReader.for_student` takes the
+        # read only when it matches the roster, if there is one).
+        from opengrader.core.ocr.vision_reader import for_student
+
+        active_vision_reader = for_student(active_vision_reader, student_name, student_id)
 
     title_meta: AssignmentTitleMetadata | None = None
     title_crop_path = (

@@ -38,9 +38,30 @@ brings its own reader:
   provider, without even building the local-Ollama route) — the caller's
   Tesseract/review fallback takes over exactly as if no model had been
   configured at all.
+* **Painted answer crops.** An answer crop can show a name too: a student
+  who signs the margin, a crop that reaches into the Name/ID header. For a
+  cloud provider, the two answer operations (`extract_handwriting_only`,
+  `extract_question_prompt_and_answer`) never send the caller's file. The
+  crop is painted first by `core/agent/page_redaction.redact_crop` — the same
+  code that paints the crops of an assistant packet — and a painted COPY, in
+  a temp file deleted after the call, is what is sent. What is painted: the
+  roster's names and IDs (`classmates`, which include the student), the
+  student's own name by a looser rule when the caller knows who wrote it
+  (`own`, set by `for_student`), Name/ID/Signature labels and QR codes. When
+  the crop cannot be cleared — an identity still readable after painting, or
+  an image Tesseract could not check (no Tesseract counts) — it is not sent
+  to the cloud at all: it is read by the local Ollama reader when one is
+  usable (the same rule as the identity pin), and otherwise `AnswerKeptLocal`
+  is raised and the caller falls back to Tesseract, with the answer in the
+  review queue. A local provider is not painted (nothing leaves the machine,
+  and Tesseract is not spent on it). The kill switch is checked before any
+  painting.
 * **The egress log.** For a cloud host, each attempted non-identity call
   writes one line to `core/egress` — category, provider, host, token counts
-  from `core/llm/usage` — never content. A failed attempt is logged too:
+  from `core/llm/usage` — never content. An answer image's line also says
+  whether it went out `painted` or `clean` (nothing found to paint), or that
+  it was `kept-local` (withheld from the cloud; that line names the local
+  host or none, never the cloud host). A failed attempt is logged too:
   whether the image reached the host before the failure is unknowable, so the
   log errs toward saying it might have. For a local host, or for an identity
   operation routed to the local Ollama reader, the usage slot is cleared and
@@ -50,7 +71,7 @@ brings its own reader:
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal, Protocol, runtime_checkable
 
@@ -68,6 +89,9 @@ __all__ = [
     "GuardedVisionReader",
     "CloudCallBlocked",
     "IdentityFieldBlocked",
+    "AnswerKeptLocal",
+    "with_classmates",
+    "for_student",
 ]
 
 FieldKind = Literal["name", "sid"]
@@ -271,6 +295,18 @@ class IdentityFieldBlocked(CloudCallBlocked):
     """
 
 
+class AnswerKeptLocal(CloudCallBlocked):
+    """An answer crop that could not be cleared of a name or ID was not sent
+    to the cloud host, and no local reader could read it instead.
+
+    Nothing was sent anywhere. A `CloudCallBlocked` like the others, so every
+    caller's existing fallback applies: `processor.transcribe_crop` and
+    `student_file` read the crop with Tesseract and force its confidence to
+    0, so the answer lands in the review queue for a person to read;
+    `pdf_answer_key` keeps the Tesseract text it already has.
+    """
+
+
 def _env_forbids(name: str) -> bool:
     value = os.environ.get(name)
     return isinstance(value, str) and value.strip().lower() in {"0", "false", "no", "off"}
@@ -292,15 +328,33 @@ def _clear_usage() -> None:
         pass
 
 
+def _same_name(a: str, b: str) -> bool:
+    return bool(a) and " ".join(a.split()).casefold() == " ".join(b.split()).casefold()
+
+
+def _id_digits(student_id: str) -> str:
+    return "".join(ch for ch in student_id or "" if ch.isdigit())
+
+
 @dataclass(frozen=True)
 class GuardedVisionReader:
-    """Wraps any VisionReader with the identity pin, the local opt-out, and
-    the cloud egress log.
+    """Wraps any VisionReader with the identity pin, the local opt-out,
+    painted answer crops for a cloud host, and the cloud egress log.
 
     Plain frozen fields only, so it pickles whenever `inner` and
     `local_identity_config` do. The `OPENGRADER_AI_ALLOW_CLOUD` kill switch is
     re-read from the process environment on every call, which a spawned
     worker inherits.
+
+    For a cloud host, an answer crop is painted before it is sent (see the
+    module docstring and `_answer_call`). Only the crop itself is checked:
+    the page it was cut from is not rendered to find its Name/ID header, as
+    `core/agent/crop_redaction` does for a packet. That check needs the scan
+    and the crop's source segments, which the answer operations are not
+    given, and rendering a page per crop would multiply the cost; the crop
+    check (roster names and IDs, labels, QR codes, then a second read that
+    withholds anything still identifying) is what stands between a crop and
+    the cloud here.
     """
 
     inner: Any
@@ -321,6 +375,54 @@ class GuardedVisionReader:
     # model is touched — see `extract_field_text` below. A plain bool, so
     # this stays picklable.
     identity_reads_allowed: bool = True
+    # The class roster as (name, student id) pairs, painted out of every
+    # answer crop sent to a cloud host. It includes the student who wrote
+    # the crop, so their full name and ID are covered even when `own` is not
+    # known. Empty when no roster was found: labels and QR codes are still
+    # painted, but a name written in an answer without a label is not
+    # recognised. Plain tuples, so this stays picklable.
+    classmates: tuple[tuple[str, str], ...] = ()
+    # The (name, student id) of the student whose crops are being read, when
+    # the caller knows it (`for_student`); ("", "") when not. Their name is
+    # matched by a looser rule than a classmate's (a lone first name counts).
+    own: tuple[str, str] = ("", "")
+
+    # -- who the crops belong to -------------------------------------------
+
+    def with_classmates(self, identities) -> "GuardedVisionReader":  # noqa: ANN001 - any iterable of pairs
+        """A copy that paints these (name, student id) pairs out of answer crops."""
+        pairs = tuple(
+            dict.fromkeys(
+                (" ".join(str(name or "").split()), str(student_id or "").strip())
+                for name, student_id in identities
+            )
+        )
+        return replace(self, classmates=tuple(pair for pair in pairs if any(pair)))
+
+    def for_student(self, name: str = "", student_id: str = "") -> "GuardedVisionReader":
+        """A copy whose answer crops are those of this student.
+
+        With a roster, the pair is taken from the roster entry the ID's
+        digits or the exact name match, and a read that matches nobody is
+        ignored: a misread name would only paint the wrong words, and the
+        roster already covers the real student. Without a roster the pair is
+        taken as given. An empty or unmatched pair leaves the guard as it
+        was, so a later, weaker read never undoes an earlier one (a QR code).
+        """
+        name = " ".join((name or "").split())
+        student_id = (student_id or "").strip()
+        if not (name or student_id):
+            return self
+        if self.classmates:
+            digits = _id_digits(student_id)
+            match = next(
+                (pair for pair in self.classmates if digits and len(digits) >= 4 and _id_digits(pair[1]) == digits),
+                None,
+            ) or next((pair for pair in self.classmates if _same_name(name, pair[0])), None)
+            if match is None:
+                return self
+            name, student_id = match
+        return replace(self, own=(name, student_id))
 
     # -- policy ---------------------------------------------------------
 
@@ -334,7 +436,7 @@ class GuardedVisionReader:
                 f"{ALLOW_CLOUD_ENV}=0 is set: {what} was not sent to {self.host}."
             )
 
-    def _sent(self, category: str) -> None:
+    def _sent(self, category: str, *, redaction: str | None = None) -> None:
         try:
             from opengrader.core.llm import usage
 
@@ -351,6 +453,7 @@ class GuardedVisionReader:
             category=category,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
+            redaction=redaction,
         )
 
     # -- identity-bearing operations --------------------------------------
@@ -447,24 +550,140 @@ class GuardedVisionReader:
 
     # -- the work itself -------------------------------------------------
 
+    def _paint(self, image_path: str | Path):  # noqa: ANN202 - a PageRedaction
+        """The crop with its identities painted out (`image` None: withheld).
+
+        Resolved through the module at call time, so tests can stand in for
+        Tesseract. A crop that cannot be opened is withheld like one that
+        cannot be checked: an unchecked image never goes to the cloud.
+        """
+        from PIL import Image
+
+        from opengrader.core.agent import page_redaction
+
+        try:
+            with Image.open(image_path) as opened:
+                opened.load()
+                image = opened.copy()
+        except Exception:  # noqa: BLE001 - an unreadable crop is not sent
+            return page_redaction.PageRedaction(image=None, painted=0, withheld_reason="unreadable image")
+        return page_redaction.redact_crop(image, own=self.own, classmates=self.classmates)
+
+    def _kept_local(self, *, run: Callable[[Any], Any], reason: str) -> Any:
+        """Read a crop that may not go to the cloud with the local Ollama
+        reader, by the identity pin's rules; else raise `AnswerKeptLocal`.
+
+        Logged as `kept-local` either way: the line names the local host (or
+        none), never the cloud host, which was not contacted.
+        """
+        from opengrader.core import egress
+
+        config = self.local_identity_config
+        local_host = getattr(config, "host", "") if config is not None else ""
+        # The same rule as `_identity_call`, checked here, at the point of
+        # use, so a local route that points off this network is never used.
+        usable = config is not None and _is_local_host(local_host)
+        why = (
+            f"An answer image could not be checked for a student's name or ID, so it was "
+            f"not sent to the cloud service at {self.host}"
+            if reason == "unreadable image"
+            else f"An answer image may show a student's {reason}, so it was not sent to "
+            f"the cloud service at {self.host}"
+        )
+        try:
+            if config is None:
+                raise AnswerKeptLocal(f"{why}, and no local reader is set up.")
+            if not usable:
+                raise AnswerKeptLocal(
+                    f"{why}; the local reader is set to {local_host or 'no host'}, which is "
+                    "not on this computer or network, so it was not used."
+                )
+            try:
+                return run(OllamaVisionReader(config=config))
+            except Exception as exc:  # noqa: BLE001 - any local failure falls back
+                raise AnswerKeptLocal(f"{why}, and the local reader could not read it: {exc}") from exc
+            finally:
+                _clear_usage()
+        finally:
+            egress.record(
+                provider="ollama" if usable else "none",
+                host=local_host if usable else "",
+                category="answer-image",
+                redaction="kept-local",
+            )
+
+    def _answer_call(self, *, image_path: str | Path, run: Callable[[Any, str | Path], Any]) -> Any:
+        """Send an answer crop: as is on a local host; painted, as a temp
+        copy, on a cloud host; to the local reader (or nowhere) when it
+        cannot be cleared. The caller's file is never written to."""
+        self._check(what="An answer image")
+        if not self.cloud:
+            try:
+                return run(self.inner, image_path)
+            finally:
+                self._sent("answer-image")
+        result = self._paint(image_path)
+        if result.image is None:
+            return self._kept_local(
+                run=lambda reader: run(reader, image_path),
+                reason=result.withheld_reason or "name or ID",
+            )
+        import tempfile
+
+        # A fresh file per call (no shared state: crops are read in threads),
+        # removed whatever happens. PNG keeps the painted pixels exact.
+        handle, name = tempfile.mkstemp(prefix="opengrader-answer-", suffix=".png")
+        os.close(handle)
+        painted = Path(name)
+        try:
+            result.image.save(painted, format="PNG")
+            try:
+                return run(self.inner, painted)
+            finally:
+                self._sent("answer-image", redaction="painted" if result.painted else "clean")
+        finally:
+            painted.unlink(missing_ok=True)
+
     def extract_question_prompt_and_answer(
         self, *, image_path: str | Path, math_latex: bool = False
     ) -> tuple[str, str]:
-        self._check(what="An answer image")
-        try:
-            return self.inner.extract_question_prompt_and_answer(
-                image_path=image_path, math_latex=math_latex
-            )
-        finally:
-            self._sent("answer-image")
+        return self._answer_call(
+            image_path=image_path,
+            run=lambda reader, path: reader.extract_question_prompt_and_answer(
+                image_path=path, math_latex=math_latex
+            ),
+        )
 
     def extract_handwriting_only(
         self, *, image_path: str | Path, math_latex: bool = False
     ) -> str:
-        self._check(what="An answer image")
-        try:
-            return self.inner.extract_handwriting_only(
-                image_path=image_path, math_latex=math_latex
-            )
-        finally:
-            self._sent("answer-image")
+        return self._answer_call(
+            image_path=image_path,
+            run=lambda reader, path: reader.extract_handwriting_only(
+                image_path=path, math_latex=math_latex
+            ),
+        )
+
+
+def _is_local_host(host: str) -> bool:
+    """`app_config.host_kind(host) == "local"`; False if it cannot be told."""
+    try:
+        from opengrader.core.app_config import host_kind
+
+        return host_kind(host) == "local"
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def with_classmates(reader: Any, identities) -> Any:  # noqa: ANN001 - any iterable of pairs
+    """`reader.with_classmates(identities)` when the reader is a guard; any
+    other reader (a test stub, a bare reader) is returned as it is."""
+    method = getattr(reader, "with_classmates", None)
+    return method(identities) if callable(method) else reader
+
+
+def for_student(reader: Any, name: str = "", student_id: str = "") -> Any:
+    """`reader.for_student(name, student_id)` when the reader is a guard;
+    any other reader is returned as it is."""
+    method = getattr(reader, "for_student", None)
+    return method(name, student_id) if callable(method) else reader

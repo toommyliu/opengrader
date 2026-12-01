@@ -63,23 +63,36 @@ echo "Installing Opengrader to: $ROOT"
 mkdir -p "$ROOT/app" 2>/dev/null || { echo "error: cannot create $ROOT (permissions?)"; exit 1; }
 [[ -w "$ROOT" ]] || { echo "error: $ROOT is not writable"; exit 1; }
 
+# Developer-only folders at the top of the checkout. The installed app does
+# not need them, so they are not copied, and a copy left by an older install
+# is removed (rsync --delete leaves excluded paths alone). Keep in step with
+# bootstrap.sh and the two .ps1 scripts.
+DEV_ONLY=(tests browser_tests samples videos docs scripts .github .ruff_cache)
+
 if command -v rsync >/dev/null 2>&1; then
   # Keep a browser app built in the installed copy unless this checkout has one.
   KEEP_WEB_DIST=""
   [[ -f "$SRC/src/opengrader/web/dist/index.html" ]] || KEEP_WEB_DIST=1
+  excludes=()
+  # Anchored with "/" so that src/opengrader/web/scripts is kept.
+  for d in "${DEV_ONLY[@]}"; do excludes+=("--exclude=/$d"); done
   rsync -a --delete \
     --exclude '.git' --exclude '.venv' --exclude '__pycache__' \
     --exclude '.pytest_cache' --exclude '.tui_cache' --exclude 'out' \
-    --exclude 'node_modules' \
+    --exclude 'node_modules' "${excludes[@]}" \
     ${KEEP_WEB_DIST:+--exclude=/src/opengrader/web/dist} \
     "$SRC/" "$ROOT/app/"
 else
   rm -rf "$ROOT/app"; mkdir -p "$ROOT/app"
+  # tar's --exclude is not anchored (bsdtar's "./scripts" also drops
+  # src/opengrader/web/scripts), so the dev-only folders are copied and then
+  # removed by exact path.
   tar -C "$SRC" --exclude .git --exclude .venv --exclude __pycache__ \
       --exclude .pytest_cache --exclude .tui_cache --exclude out \
       --exclude node_modules -cf - . \
     | tar -C "$ROOT/app" -xf -
 fi
+for d in "${DEV_ONLY[@]}"; do rm -rf "${ROOT:?}/app/$d"; done
 
 install -m 755 "$SRC/packaging/bootstrap.sh" "$ROOT/bootstrap.sh"
 

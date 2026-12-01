@@ -77,6 +77,33 @@ def test_findings_are_repeated_as_a_todo_list_worst_first(
     assert "Python" not in todo
 
 
+def test_the_optional_local_ai_is_listed_apart_from_what_opengrader_needs(
+    stub_report, capsys: pytest.CaptureFixture
+) -> None:
+    from opengrader.core.environment import OllamaProbe, evaluate_ollama
+
+    (ollama,) = evaluate_ollama(
+        OllamaProbe(host="http://127.0.0.1:11434", reachable=False, models=()),
+        vision_model="qwen3.5:9b",
+    )
+    stub_report(
+        _report(
+            ollama,
+            EnvironmentCheck(name="Tesseract OCR", status="broken", detail="", fix="brew install tesseract"),
+        )
+    )
+
+    run_command(doctor.command, [])
+    out = capsys.readouterr().out
+    assert "Ollama server (optional local AI)" in out
+    assert "not needed to grade" in out
+    todo, optional = out.split("To do, most important first:")[1].split(
+        "Optional, only if you want these features:"
+    )
+    assert "Tesseract OCR" in todo and "Ollama" not in todo
+    assert "Ollama server (optional local AI): ollama serve" in optional
+
+
 def test_fail_on_problem_exits_two_only_for_broken_checks(stub_report) -> None:
     stub_report(_report(EnvironmentCheck(name="Tesseract OCR", status="broken", detail="")))
     result = CliRunner().invoke(doctor.command, ["--fail-on-problem"])

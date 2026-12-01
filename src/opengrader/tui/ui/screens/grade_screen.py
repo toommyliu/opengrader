@@ -442,8 +442,12 @@ class GradeScreen(Vertical):
         self._math_view = False
         self._latex_cache_dir: Path | None = None
         self._page_view_index: int | None = None
+        self._page_render_token = 0
         self._page_cache_dir: Path | None = None
         self._redact_identity = False
+        # The student shown, so an anonymous page render can paint their own
+        # name and ID wherever they wrote it.
+        self._page_identity: tuple[str, str] = ("", "")
         self._page_redactions: dict[Path, bool] = {}
         self._current_grade: QuestionGrade | None = None
         super().__init__(id=id)
@@ -576,6 +580,7 @@ class GradeScreen(Vertical):
         previous_comment = self._current_grade.comment if self._current_grade else ""
         rubric_index = self.query_one("#rubric-list", ListView).index
         self._redact_identity = bool(getattr(run, "redact_identity", False))
+        self._page_identity = (str(run.student_name or ""), str(run.student_id or ""))
         self.query_one("#grade-breadcrumb", Breadcrumb).set_path(breadcrumb_labels)
         self.query_one("#grade-student-name", Label).update(
             f"{run.assignment_name}  -  {run.student_name}"
@@ -709,30 +714,16 @@ class GradeScreen(Vertical):
             png_path = self._page_png_path(current, entry)
             cached = self._page_redactions.get(png_path)
             if cached is not None and png_path.exists():
-                outcome = PageRenderOutcome(True, redacted=cached)
-            else:
-                outcome = render_page_context_png(
-                    current.source_pdf_path,
-                    entry,
-                    png_path,
-                    redact_identity=self._redact_identity,
+                self._page_render_token += 1
+                self._show_page_render(
+                    current, entry, index, len(entries), png_path,
+                    PageRenderOutcome(True, redacted=cached),
                 )
-                if outcome.ok:
-                    self._page_redactions[png_path] = outcome.redacted
-            if outcome.ok:
-                viewer.set_image_path(str(png_path))
-                page_toggle.label = "◂ View answer crop"
-                indicator.update(
-                    format_page_context_label(
-                        entry, index, len(entries), redacted=outcome.redacted
-                    )
-                )
-                indicator.display = True
-                math_toggle.display = False
                 return
-            self._page_view_index = None
-            self.set_status(outcome.reason)
+            self._start_page_render(current, entry, index, len(entries), png_path)
+            return
 
+        self._page_render_token += 1
         indicator.display = False
         page_toggle.label = "⛶ View whole page ▸"
 
@@ -751,6 +742,81 @@ class GradeScreen(Vertical):
 
         viewer.set_image_path(current.image_path)
         math_toggle.label = "View rendered math ▸"
+
+    def _show_page_render(
+        self, current, entry, index: int, total: int, png_path: Path, outcome
+    ) -> None:
+        viewer = self.query_one("#response-viewer", ResponseViewer)
+        if outcome.ok:
+            viewer.set_image_path(str(png_path))
+            self.query_one("#question-page-toggle", Button).label = (
+                "◂ View answer crop"
+            )
+            indicator = self.query_one("#question-page-indicator", Label)
+            indicator.update(
+                format_page_context_label(
+                    entry, index, total, redacted=outcome.redacted
+                )
+            )
+            indicator.display = True
+            self.query_one("#question-math-toggle", Button).display = False
+            return
+        self._page_view_index = None
+        self.set_status(outcome.reason)
+        self._apply_response_view(current)
+
+    def _start_page_render(
+        self, current, entry, index: int, total: int, png_path: Path
+    ) -> None:
+        """Render off the UI thread (anonymising a page runs OCR, seconds).
+
+        The previous image stays only if it is safe outside teacher mode;
+        a result for an older request is dropped by its token."""
+        self._page_render_token += 1
+        token = self._page_render_token
+        viewer = self.query_one("#response-viewer", ResponseViewer)
+        redact = self._redact_identity
+        identity = self._page_identity
+        pdf_path = current.source_pdf_path
+        shown = viewer.image_path
+        if redact and shown != current.image_path and not shown.endswith("-anon.png"):
+            viewer.set_image_path(current.image_path)
+        self.query_one("#question-page-toggle", Button).label = "◂ View answer crop"
+        self.query_one("#question-math-toggle", Button).display = False
+        indicator = self.query_one("#question-page-indicator", Label)
+        indicator.update(
+            f"Hiding the name and ID on page {entry.page_number}..."
+            if redact
+            else f"Rendering page {entry.page_number}..."
+        )
+        indicator.display = True
+
+        def work() -> None:
+            outcome = render_page_context_png(
+                pdf_path,
+                entry,
+                png_path,
+                redact_identity=redact,
+                identity=identity,
+            )
+            try:
+                self.app.call_from_thread(
+                    self._finish_page_render,
+                    token, current, entry, index, total, png_path, outcome,
+                )
+            except Exception:  # noqa: BLE001 - app closing
+                pass
+
+        self.run_worker(work, thread=True, group="page-render", exclusive=True)
+
+    def _finish_page_render(
+        self, token: int, current, entry, index, total, png_path, outcome
+    ) -> None:
+        if outcome.ok:
+            self._page_redactions[png_path] = outcome.redacted
+        if token != self._page_render_token:
+            return
+        self._show_page_render(current, entry, index, total, png_path, outcome)
 
     def cycle_page_view(self, step: int = 1) -> None:
         current = self._current_grade

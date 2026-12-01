@@ -64,13 +64,23 @@ def _print_human(report: EnvironmentReport, *, ai: "app_config.ResolvedAI | None
         print()
         print(f"Data flow: {app_config.egress_statement(ai)}")
 
+    # What Opengrader needs first; an optional feature (the local AI,
+    # canvas-sak, …) is listed apart, so it never reads as a requirement.
     attention = report.attention
-    if attention:
+    needed = [check for check in attention if not check.impact.startswith("Optional")]
+    optional = [check for check in attention if check.impact.startswith("Optional")]
+    if needed:
         print()
         print("To do, most important first:")
-        for index, check in enumerate(attention, start=1):
+        for index, check in enumerate(needed, start=1):
             action = check.fix or "see above"
             print(f"  {index}. {check.name}: {action}")
+    if optional:
+        print()
+        print("Optional, only if you want these features:")
+        for check in optional:
+            action = check.fix or "see above"
+            print(f"  - {check.name}: {action}")
 
 
 def _report_to_json(report: EnvironmentReport, *, ai: "app_config.ResolvedAI | None" = None) -> dict:

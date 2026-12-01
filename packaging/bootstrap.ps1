@@ -63,9 +63,22 @@ if ($SyncSource) {
         if (-not (Test-Path (Join-Path $SyncSource 'src\opengrader\web\dist\index.html'))) {
             $keepWebDist = @((Join-Path $AppDir 'src\opengrader\web\dist'))
         }
+        # Developer-only folders at the top of the checkout: never copied, and
+        # removed from installs made before they were left out (/MIR leaves
+        # excluded paths alone). Full paths, so src\opengrader\web\scripts is
+        # kept. Keep in step with install.ps1 and the two .sh scripts.
+        $devOnly = @('tests', 'browser_tests', 'samples', 'videos', 'docs', 'scripts', '.github', '.ruff_cache')
+        $devOnlyPaths = @($devOnly | ForEach-Object { Join-Path $SyncSource $_ })
         robocopy $SyncSource $AppDir /MIR /NFL /NDL /NJH /NJS /NP `
-            /XD .git .venv __pycache__ .pytest_cache .tui_cache out node_modules @keepWebDist
+            /XD .git .venv __pycache__ .pytest_cache .tui_cache out node_modules @keepWebDist @devOnlyPaths
         if ($LASTEXITCODE -lt 8) { $global:LASTEXITCODE = 0 }
+        # Only ever the per-user copy, never a checkout this script runs from.
+        if ($AppDir -eq (Join-Path $PSScriptRoot 'app')) {
+            foreach ($d in $devOnly) {
+                $stale = Join-Path $AppDir $d
+                if (Test-Path $stale) { Remove-Item -LiteralPath $stale -Recurse -Force }
+            }
+        }
     }
     $updatedLauncher = Join-Path $AppDir 'packaging\bootstrap.ps1'
     if (Test-Path $updatedLauncher) {

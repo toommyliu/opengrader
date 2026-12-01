@@ -195,30 +195,52 @@ def test_other_identity_ops_are_unaffected_by_read_identity_locally(method, kwar
     assert inner.calls == [method]
 
 
+@pytest.fixture
+def clean_crop(tmp_path, monkeypatch) -> Path:
+    """A real crop file, and a stand-in for Tesseract that finds nothing to
+    paint (tests/unit/ocr/test_cloud_crop_painting.py tests the painting)."""
+    from PIL import Image
+
+    from opengrader.core.agent import page_redaction
+
+    monkeypatch.setattr(
+        page_redaction,
+        "redact_crop",
+        lambda image, **_kw: page_redaction.PageRedaction(image=image.convert("RGB"), painted=0),
+    )
+    path = tmp_path / "x.png"
+    Image.new("RGB", (40, 20), "white").save(path)
+    return path
+
+
 @pytest.mark.parametrize("method, kwargs", _WORK_OPS)
-def test_answer_operations_reach_a_cloud_reader_and_are_logged(method, kwargs, tmp_path) -> None:
+def test_answer_operations_reach_a_cloud_reader_and_are_logged(
+    method, kwargs, tmp_path, clean_crop
+) -> None:
     guard, inner = _guard(cloud=True)
 
     with egress.recording(tmp_path) as log:
-        getattr(guard, method)(image_path=Path("x.png"), **kwargs)
+        getattr(guard, method)(image_path=clean_crop, **kwargs)
 
     assert inner.calls == [method]
     (line,) = [json.loads(raw) for raw in log.read_text().splitlines()]
     assert line["category"] == "answer-image"
     assert line["host"] == "https://h.example"
+    assert line["redaction"] == "clean"
 
 
-def test_a_failed_cloud_attempt_is_still_logged(tmp_path) -> None:
+def test_a_failed_cloud_attempt_is_still_logged(tmp_path, clean_crop) -> None:
     class _Boom:
         def extract_handwriting_only(self, **_kwargs):
-            raise RuntimeError("503")
+            raise ConnectionError("503")
 
     guard = GuardedVisionReader(inner=_Boom(), provider="p", host="https://h.example", cloud=True)
     with egress.recording(tmp_path) as log:
-        with pytest.raises(RuntimeError):
-            guard.extract_handwriting_only(image_path="x.png")
+        with pytest.raises(ConnectionError):
+            guard.extract_handwriting_only(image_path=clean_crop)
 
-    assert len(log.read_text().splitlines()) == 1
+    (line,) = [json.loads(raw) for raw in log.read_text().splitlines()]
+    assert line["host"] == "https://h.example" and line["redaction"] == "clean"
 
 
 def test_the_cloud_kill_switch_blocks_non_identity_operations_at_call_time(monkeypatch) -> None:
@@ -291,6 +313,33 @@ def test_the_guard_pickles_with_identity_reads_allowed() -> None:
     assert restored.identity_reads_allowed is False
     with pytest.raises(IdentityFieldBlocked):
         restored.extract_field_text(image_path="n.png", field_kind="name")
+
+
+def test_the_guard_pickles_with_classmates_and_own() -> None:
+    guard = GuardedVisionReader(
+        inner=OllamaVisionReader(config=OllamaVisionConfig()),
+        provider="acme",
+        host="https://remote.example",
+        cloud=True,
+    ).with_classmates([("Grace Hopper", "123456789"), ("Alan Turing", "987654321")])
+    guard = guard.for_student("", "123456789")
+
+    restored = pickle.loads(pickle.dumps(guard))
+
+    assert restored == guard
+    assert restored.classmates == (("Grace Hopper", "123456789"), ("Alan Turing", "987654321"))
+    assert restored.own == ("Grace Hopper", "123456789")  # taken from the roster
+
+
+def test_for_student_ignores_a_read_that_matches_no_one_on_the_roster() -> None:
+    guard, _ = _guard(cloud=True)
+    guard = guard.with_classmates([("Grace Hopper", "123456789")])
+    assert guard.for_student("Grcae Hoper", "1").own == ("", "")
+    assert guard.for_student("grace  hopper", "").own == ("Grace Hopper", "123456789")
+    # Without a roster the read is taken as given; an empty one changes nothing.
+    bare, _ = _guard(cloud=True)
+    assert bare.for_student("Grace Hopper", "").own == ("Grace Hopper", "")
+    assert bare.for_student("Grace Hopper").for_student("", "").own == ("Grace Hopper", "")
 
 
 def test_the_guard_pickles_with_its_local_identity_config() -> None:

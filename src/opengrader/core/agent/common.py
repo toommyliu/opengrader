@@ -71,6 +71,12 @@ KEY_PROMPT = (
     "Read AGENTS.md in this folder and follow it exactly: do the task it gives "
     "you on qa.md, check it, then tell me what you were unsure of."
 )
+# A layout folder's AGENTS.md says which of its three jobs this is (answer
+# boxes, where each paper starts, where an answer was cut).
+LAYOUT_PROMPT = (
+    "Read AGENTS.md in this folder and follow it exactly: do the task it gives "
+    "you, check it, then tell me what you were unsure of."
+)
 RUBRIC_PROMPT = (
     "Read AGENTS.md in this folder and follow it exactly: draft partial-credit "
     "rubrics from the answers, then give me a short summary."
@@ -81,6 +87,9 @@ RUBRIC_PROMPT = (
 # (redacted) student work; an answer-key workspace holds none at all.
 KIND_GRADING = "grading"
 KIND_ANSWER_KEY = "answer-key"
+# A layout folder: an assistant proposes where things are on a page (answer
+# boxes, where each paper starts, how an answer was cut). `layout.py`.
+KIND_LAYOUT = "layout"
 
 # What a grading packet is for: grading, or only drafting rubrics (no grades).
 PURPOSE_GRADING = "grading"

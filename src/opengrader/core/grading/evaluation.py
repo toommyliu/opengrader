@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal
 
+from opengrader.core.identity_scrub import NO_ROSTER, IdentityScrubber
 from opengrader.core.grading.llm_grader import (
     GenerateFn,
     RubricChoice,
@@ -219,7 +220,10 @@ def evaluate_target(
     *,
     model: str,
     generate: GenerateFn,
+    identities: IdentityScrubber = NO_ROSTER,
 ) -> EvalCase:
+    """Grade one target. The answer's author (and, if `identities` holds a
+    roster, every classmate) is scrubbed from the prompt text only."""
     suggestion = suggest_free_response_grade(
         prompt=target.prompt,
         expected_answers=list(target.expected_answers),
@@ -227,6 +231,7 @@ def evaluate_target(
         rubric_options=list(target.rubric_options),
         possible_points=target.possible_points,
         generate=generate,
+        scrub=identities.for_students([(target.student_name, target.student_id)]),
     )
     if suggestion is None:
         return EvalCase(

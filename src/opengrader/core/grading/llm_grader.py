@@ -12,6 +12,8 @@ from opengrader.core.qa_file.scoring import (
 from opengrader.core.llm import parse_json_object
 
 GenerateFn = Callable[[str], str]
+# Text in, the same text without student identities out.
+ScrubFn = Callable[[str], str]
 
 GRADE_SUGGESTION_SCHEMA = {
     "type": "object",
@@ -290,7 +292,16 @@ def suggest_free_response_grade(
     rubric_options: Sequence[RubricChoice],
     possible_points: float,
     generate: GenerateFn,
+    scrub: ScrubFn | None = None,
 ) -> GradeSuggestion | None:
+    """Ask the model to grade one answer.
+
+    `scrub` (see `core/identity_scrub.py`) takes the student's name, ID and
+    classmates' IDs/full names out of the response text *in the prompt only*:
+    the caller's own copy of the text, its answer-group key and its cache key
+    are untouched. It is applied for every provider, local ones too, because
+    it is cheap and a grade must never depend on who wrote the answer.
+    """
     if not response_text.strip() or not rubric_options:
         return None
 
@@ -298,7 +309,7 @@ def suggest_free_response_grade(
         build_grading_prompt(
             prompt=prompt,
             expected_answers=expected_answers,
-            response_text=response_text,
+            response_text=scrub(response_text) if scrub is not None else response_text,
             rubric_options=rubric_options,
             possible_points=possible_points,
         )

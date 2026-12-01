@@ -26,6 +26,12 @@ from opengrader.core import app_config, browser_app
 from opengrader.tui.ui import button_roles
 from opengrader.tui.ui.button_roles import OutlineButtons
 from opengrader.core.pipeline import (
+    AI_UNAVAILABLE_DETAIL,
+    ANSWER_KEY_DETAIL,
+    PAGE_ORDER_DETAIL,
+    SPLIT_PLAN_DETAIL,
+    SPLIT_REVIEW_DETAIL,
+    SPLIT_STARTS_DETAIL,
     PIPELINE_STAGES,
     STAGE_AUTO_GRADE,
     STAGE_DRAFT_RUBRICS,
@@ -109,7 +115,8 @@ from opengrader.tui.ui.screens.handoff_screen import GraderPacketScreen, MergeSc
 from opengrader.tui.ui.screens.llm_eval_screen import LlmEvalScreen
 from opengrader.tui.ui.screens.provider_screen import ProviderScreen
 from opengrader.tui.ui.screens.page_order_screen import PageOrderScreen
-from opengrader.tui.ui.screens.split_review_screen import SplitReviewScreen
+from opengrader.tui.ui.screens.layout_assistant_screen import LayoutAssistantScreen
+from opengrader.tui.ui.screens.split_review_screen import ASK_ASSISTANT, SplitReviewScreen
 from opengrader.tui.ui.screens.path_picker_screen import PathPickerScreen, PathPickMode
 from opengrader.tui.ui.screens.prepare_folder_screen import (
     ACTION_AUTO_GRADE,
@@ -122,7 +129,9 @@ from opengrader.tui.ui.screens.prepare_folder_screen import (
 )
 from opengrader.tui.ui.screens.region_map_screen import RegionMapScreen
 from opengrader.tui.ui.widgets.browser_health import BrowserHealth
-from opengrader.tui.ui.widgets.browser_launcher import BrowserLauncher
+from opengrader import REPOSITORY_URL
+from opengrader.tui.clipboard import copy_text
+from opengrader.tui.ui.widgets.browser_launcher import BrowserLauncher, open_url
 from opengrader.tui.ui.widgets.workspace_card import WorkspaceCard
 from opengrader.tui.ui.widgets.recent_list import RecentList
 
@@ -130,6 +139,19 @@ _CPU_COUNT = os.cpu_count() or 1
 # How many recent class folders the Start grading card lists (newest first).
 RECENT_FOLDERS_SHOWN = 5
 
+
+# The first line of a pause's detail says which question it is; it is for
+# PipelineReport to read, not for a person (the CLI hides them the same way).
+_PAUSE_TAGS = frozenset(
+    {
+        AI_UNAVAILABLE_DETAIL,
+        ANSWER_KEY_DETAIL,
+        PAGE_ORDER_DETAIL,
+        SPLIT_PLAN_DETAIL,
+        SPLIT_REVIEW_DETAIL,
+        SPLIT_STARTS_DETAIL,
+    }
+)
 
 _PIPE_STATUS_GLYPH = {
     StageStatus.RAN: "✓",
@@ -261,6 +283,33 @@ class SetupScreen(OutlineButtons, Vertical):
         width: 100%;
         height: auto;
         color: $text-muted;
+    }
+
+    /* Quiet on purpose: a grey border, not the accent of Start grading. */
+    SetupScreen #section-about {
+        height: auto;
+        border: round #4C566A;
+        border-title-color: #D8DEE9;
+        padding: 0 2;
+        margin-top: 1;
+    }
+
+    SetupScreen #setup-repo-row {
+        width: 100%;
+        height: auto;
+    }
+
+    /* Buttons are full height (button_roles): the address sits on their
+       middle row, level with "Copy link" and "Open". */
+    SetupScreen #setup-repo {
+        width: auto;
+        height: auto;
+        color: $text-muted;
+        margin: 1 2 0 0;
+    }
+
+    SetupScreen #setup-repo-row Button {
+        margin-right: 1;
     }
 
     SetupScreen #launch-section {
@@ -491,6 +540,27 @@ class SetupScreen(OutlineButtons, Vertical):
         if not jobs.isdigit() or int(jobs) < 1:
             return -1
         return int(jobs)
+
+    @on(Button.Pressed, "#setup-repo-copy")
+    def _on_copy_repo(self, event: Button.Pressed) -> None:
+        event.stop()
+        if copy_text(self.app, REPOSITORY_URL):
+            self.app.notify("Link copied.")
+        else:
+            self.app.notify(
+                "Your terminal was asked to copy it, but nothing confirmed it. "
+                "If pasting gives nothing, select the address above and copy it.",
+                severity="warning",
+            )
+
+    @on(Button.Pressed, "#setup-repo-open")
+    def _on_open_repo(self, event: Button.Pressed) -> None:
+        event.stop()
+        if not open_url(REPOSITORY_URL):
+            self.app.notify(
+                f"No browser opened here. Visit {REPOSITORY_URL} yourself.",
+                severity="warning",
+            )
 
     @staticmethod
     def _app_version() -> str:
@@ -1080,6 +1150,28 @@ class SetupScreen(OutlineButtons, Vertical):
                         yield Button(
                             "Grade…",
                             id="run-assistant",
+                            classes=button_roles.OPEN,
+                            compact=True,
+                        )
+
+                    with Horizontal(classes="card-actions", id="assistant-stale-actions"):
+                        yield Static("", id="assistant-stale", classes="card-hint")
+                        yield Button(
+                            "Delete them",
+                            id="run-assistant-delete-stale",
+                            classes=button_roles.OPEN,
+                            compact=True,
+                        )
+                    with Horizontal(classes="card-actions", id="assistant-layout-actions"):
+                        yield Button(
+                            "Find answer areas with my assistant…",
+                            id="run-assistant-regions",
+                            classes=button_roles.OPEN,
+                            compact=True,
+                        )
+                        yield Button(
+                            "Place guessed answers with my assistant…",
+                            id="run-assistant-cuts",
                             classes=button_roles.OPEN,
                             compact=True,
                         )
@@ -1695,6 +1787,29 @@ class SetupScreen(OutlineButtons, Vertical):
                 ):
                     yield WorkspaceCard(id="workspace-card")
 
+                # Last on the page, always open: where the project lives. The
+                # address is plain text so it can be read or selected even when
+                # neither button works (copying over SSH, no browser).
+                with Vertical(id="section-about") as about_card:
+                    about_card.border_title = "About Opengrader"
+                    yield Static(
+                        "Source code, updates and problem reports live on GitHub.",
+                        classes="card-hint",
+                    )
+                    with Horizontal(id="setup-repo-row"):
+                        yield Static(
+                            REPOSITORY_URL.removeprefix("https://"),
+                            id="setup-repo",
+                            markup=False,
+                        )
+                        yield Button("Copy link", id="setup-repo-copy", compact=True)
+                        yield Button(
+                            "Open",
+                            id="setup-repo-open",
+                            classes=button_roles.OPEN,
+                            compact=True,
+                        )
+
     def on_mount(self) -> None:
         self._restore_machine_settings()
         self._refresh_assistant_card()
@@ -1832,6 +1947,12 @@ class SetupScreen(OutlineButtons, Vertical):
             self._open_assistant_key()
         elif event.button.id == "run-assistant-rubrics":
             self._open_assistant(purpose="rubrics")
+        elif event.button.id == "run-assistant-regions":
+            self._open_layout_assistant("regions")
+        elif event.button.id == "run-assistant-cuts":
+            self._open_layout_assistant("cuts")
+        elif event.button.id == "run-assistant-delete-stale":
+            self._assistant_delete_stale()
         elif event.button.id == "run-assistant-draft-key":
             self._assistant_draft_key()
         elif event.button.id == "run-assistant-type-answers":
@@ -1895,6 +2016,8 @@ class SetupScreen(OutlineButtons, Vertical):
             "run-assistant-key": bool(state and state.needs_key),
             "run-assistant-rubrics": bool(state and state.can_draft_rubrics),
             "run-assistant": bool(state and state.can_grade),
+            "run-assistant-regions": bool(state and state.can_find_regions),
+            "run-assistant-cuts": bool(state and state.can_place_cuts),
         }
         for button_id, visible in shown.items():
             self.query_one(f"#{button_id}", Button).display = visible
@@ -1902,6 +2025,9 @@ class SetupScreen(OutlineButtons, Vertical):
             shown[b] for b in ("run-assistant-draft-key", "run-assistant-type-answers", "run-assistant-list-answers", "run-assistant-key")
         )
         self.query_one("#assistant-grade-actions").display = shown["run-assistant-rubrics"] or shown["run-assistant"]
+        self.query_one("#assistant-layout-actions").display = (
+            shown["run-assistant-regions"] or shown["run-assistant-cuts"]
+        )
         if state is None:
             text = "Choose a class folder to see what your assistant can do with it."
         else:
@@ -1913,6 +2039,52 @@ class SetupScreen(OutlineButtons, Vertical):
             elif not state.submission_count:
                 text += " Grading and rubrics appear once the scans are read."
         self.query_one("#assistant-state", Static).update(text)
+        # Unused folders of page pictures (split / cuts) over a week old: offer
+        # to delete them. Regions folders hold only the blank assignment, so
+        # they are not counted.
+        stale = state.stale_folders if state is not None and state.workspace is None else 0
+        self.query_one("#assistant-stale-actions").display = stale > 0
+        self.query_one("#assistant-stale", Static).update(
+            f"{stale} assistant folder(s) with page pictures unused for over a week." if stale else ""
+        )
+        self._stale_delete_armed = False
+        self.query_one("#run-assistant-delete-stale", Button).label = "Delete them"
+
+    def _assistant_delete_stale(self) -> None:
+        """Two presses, like the other deleting buttons; each folder goes
+        through `delete_layout_folder`, which only removes folders this class made."""
+        state = self._assistant_state()
+        if state is None or not state.stale_folders:
+            self._refresh_assistant_card()
+            return
+        button = self.query_one("#run-assistant-delete-stale", Button)
+        if not getattr(self, "_stale_delete_armed", False):
+            self._stale_delete_armed = True
+            button.label = "Delete them? Press again"
+            return
+        self._stale_delete_armed = False
+        button.label = "Delete them"
+        self._delete_stale_folders(state.folder)
+
+    @work(thread=True, exclusive=True, group="assistant-stale")
+    def _delete_stale_folders(self, class_folder: Path) -> None:
+        from opengrader.core.agent import layout
+
+        removed, problems = 0, []
+        for info in layout.stale_layout_folders(class_folder, purposes=("split", "cuts")):
+            try:
+                layout.delete_layout_folder(info.path, class_folder)
+                removed += 1
+            except (OSError, ValueError, layout.AgentError) as exc:
+                problems.append(f"{info.path.name}: {exc}")
+        message = f"Deleted {removed} assistant folder(s)."
+        if problems:
+            message += " Could not delete: " + "; ".join(problems)
+        self.app.call_from_thread(self._stale_deleted, message, bool(problems))
+
+    def _stale_deleted(self, message: str, problems: bool) -> None:
+        self.app.notify(message, severity="warning" if problems else "information", timeout=10)
+        self._refresh_assistant_card()
 
     @on(Input.Changed, "#assistant-folder")
     def _on_assistant_folder_changed(self, event: Input.Changed) -> None:
@@ -1934,6 +2106,38 @@ class SetupScreen(OutlineButtons, Vertical):
                 purpose=purpose,
             ),
             lambda _result: self._refresh_assistant_card(),
+        )
+
+    def _open_layout_assistant(
+        self,
+        purpose: str,
+        folder: Path | None = None,
+        *,
+        options: dict | None = None,
+        on_applied=None,  # noqa: ANN001 - Callable[[ApplyResult], None]
+        on_closed=None,  # noqa: ANN001 - Callable[[object], None]
+    ) -> None:
+        """The layout assistant on the class folder (the card's, or `folder`).
+
+        `on_applied(result)` runs when the teacher uses what it proposed;
+        `on_closed(result)` when the dialog closes (result None when nothing
+        was applied). Afterwards the card is refreshed: a job may be done."""
+        target = folder
+        if target is None:
+            state = self._assistant_state()
+            target = state.folder if state is not None else None
+        if target is None:
+            self.app.notify("Choose the class folder first.", severity="error")
+            return
+
+        def closed(result: object) -> None:
+            self._refresh_assistant_card()
+            if on_closed is not None:
+                on_closed(result)
+
+        self.app.push_screen(
+            LayoutAssistantScreen(purpose, target, options=options or {}, on_applied=on_applied),
+            closed,
         )
 
     def _open_assistant_key(self) -> None:
@@ -4212,6 +4416,7 @@ class SetupScreen(OutlineButtons, Vertical):
         armed = getattr(self, "_assistant_after_run", False)
         self._assistant_after_run = False
         choice = self._ai_help_choice()
+        self._check_guessed_answers(report.submissions_dir.parent, choice)
         remembered = (
             choice == AI_HELP_ASSISTANT
             and self.query_one("#pipe-auto-grade", Checkbox).value
@@ -4233,6 +4438,39 @@ class SetupScreen(OutlineButtons, Vertical):
         if choice == AI_HELP_AI_SETUP:
             return False
         return self._offer_ai_help_once(report, then)
+
+    def _check_guessed_answers(self, folder: Path, choice: str) -> None:
+        """After a run: say when answers were placed by guessing, and that the
+        assistant can place them. Looked up off the UI thread; a remembered
+        "my AI assistant" opens its screen directly instead of the notice."""
+
+        def count() -> int:
+            from opengrader.core.agent.layout_cuts import guessed_papers
+
+            try:
+                return len(guessed_papers(folder))
+            except (OSError, ValueError):
+                return 0
+
+        def found(papers: int) -> None:
+            if not papers or not self.is_attached:
+                return
+            self._refresh_assistant_card()
+            if choice == AI_HELP_ASSISTANT:
+                self._open_layout_assistant("cuts", folder)
+                return
+            self.app.notify(
+                f"{papers} paper(s) have an answer Opengrader had to guess the place of. "
+                "Press Place guessed answers with my assistant… on the AI assistant card.",
+                timeout=15,
+            )
+
+        async def look() -> None:
+            import asyncio
+
+            found(await asyncio.to_thread(count))
+
+        self.run_worker(look(), group="guessed-answers")
 
     def _offer_ai_help_once(self, report: PipelineReport, then) -> bool:  # noqa: ANN001
         """After the first auto-graded run on this computer that left answers
@@ -4575,7 +4813,10 @@ class SetupScreen(OutlineButtons, Vertical):
             and outcome.detail
         ):
             for line in outcome.detail.splitlines():
-                self._pipe_log_lines.append(f"    {line}")
+                # The first line of a pause says which question it is, for the
+                # report to read, not for a person.
+                if line not in _PAUSE_TAGS:
+                    self._pipe_log_lines.append(f"    {line}")
         self.query_one("#pipe-stage-log", Static).update("\n".join(self._pipe_log_lines))
 
     def _pipe_set_status(self, message: str) -> None:
@@ -4663,6 +4904,16 @@ class SetupScreen(OutlineButtons, Vertical):
             self._confirm_cloud_and_rerun(report, request, asap, qa_path)
             return
 
+        if report.split_plan_refused:
+            refused = next(o for o in report.stages if o.status is StageStatus.BLOCKED)
+            why = " ".join(refused.detail.splitlines()[1:])
+            self._pipe_status(f"Stopped: {refused.message}")
+            self._pipe_stopped_short()
+            self.app.notify(
+                f"{refused.message}. {why}", severity="error", timeout=20
+            )
+            return
+
         blocked = next(
             (o for o in report.stages if o.status is StageStatus.BLOCKED), None
         )
@@ -4690,6 +4941,16 @@ class SetupScreen(OutlineButtons, Vertical):
 
         if report.split_review_needed:
             self._confirm_split_and_rerun(request, asap, qa_path)
+            return
+
+        if report.split_starts_needed:
+            self._pipe_status("Can't tell where each paper starts — waiting for you…")
+            paused = next(o for o in report.stages if o.status is StageStatus.PAUSED)
+            self.run_worker(
+                self._ask_split_starts(request, asap, qa_path, paused.detail),
+                exclusive=True,
+                group="pipeline-split-starts",
+            )
             return
 
         if report.page_order_review_needed:
@@ -4911,6 +5172,81 @@ class SetupScreen(OutlineButtons, Vertical):
         self._pipe_opened_before_rerun = launched_early
         self._pipe_start(rerun, asap and not launched_early, qa_path)
 
+    async def _ask_split_starts(
+        self, request: PipelineRequest, asap: bool, qa_path: str, detail: str
+    ) -> None:
+        """The scan can't show where each paper starts: set the page count,
+        or have the teacher's assistant mark the starts, then run again."""
+        why = next(
+            (line for line in detail.splitlines() if line and line not in _PAUSE_TAGS), ""
+        )
+        choice = await self.app.push_screen_wait(
+            PrepareFolderScreen(
+                "Where does each paper start?",
+                why,
+                "Nothing was cut or extracted. Give the number of pages in every paper, "
+                "or have your AI assistant look at the scan and mark where each paper "
+                "starts (pages are checked on this computer first: names and IDs are "
+                "hidden). You can also split the scan by hand and run on that folder.",
+                [("pages", "Set pages per paper…"), ("assistant", "Ask my AI assistant…")],
+                cancel_label="Cancel",
+            )
+        )
+        if choice == "assistant":
+            applied = await self._ask_layout_assistant(
+                "split", request.output_dir, self._split_section_options(request, detail=detail)
+            )
+            if applied is not None:
+                self._pipe_start(request, asap, qa_path)
+                return
+            self._pipe_reset_buttons()
+            self._pipe_status("Paused at the split — nothing was cut. Run again when you are ready.")
+            return
+        self._pipe_reset_buttons()
+        if choice == "pages":
+            self._pipe_status("Fill in Pages per submission, then run again.")
+            self._show_pipeline_card()
+            self.query_one("#pipe-pages", Input).focus()
+        else:
+            self._pipe_status("Paused at the split — nothing was cut. Run again when you are ready.")
+
+    async def _ask_layout_assistant(
+        self, purpose: str, folder: Path, options: dict | None = None
+    ) -> object:
+        """Open the layout assistant and wait for it to close; what it applied
+        (None when nothing)."""
+        import asyncio
+
+        done: asyncio.Future = asyncio.get_running_loop().create_future()
+        self._open_layout_assistant(
+            purpose,
+            folder,
+            options=options,
+            on_closed=lambda result: done.done() or done.set_result(result),
+        )
+        return await done
+
+    @staticmethod
+    def _split_section_options(
+        request: PipelineRequest, *, split_dir: Path | None = None, detail: str = ""
+    ) -> dict:
+        """With one scan per section, which section the run stopped at, as the
+        split assistant's `section` option ({} for a class with one scan).
+
+        The review pause knows its split folder; the unclear-starts pause names
+        the scan in its detail. Without this the assistant would refuse with
+        "say which with --section", which a teacher in the app cannot type."""
+        from opengrader.core.pipeline import section_requests, split_input_pdf
+
+        sections = section_requests(request)
+        for item in sections:
+            if split_dir is not None and item.split_dir.resolve() == split_dir.resolve():
+                return {"section": item.section}
+            scan = split_input_pdf(item)
+            if split_dir is None and scan is not None and detail and scan.name in detail:
+                return {"section": item.section}
+        return {}
+
     def _confirm_split_and_rerun(
         self, request: PipelineRequest, asap: bool, qa_path: str
     ) -> None:
@@ -4944,6 +5280,15 @@ class SetupScreen(OutlineButtons, Vertical):
         chosen: tuple[str, ...] | None = ()
         if pending:
             chosen = await self.app.push_screen_wait(SplitReviewScreen(pending, split_dir))
+        if chosen == ASK_ASSISTANT:
+            applied = await self._ask_layout_assistant(
+                "split", request.output_dir, self._split_section_options(request, split_dir=split_dir)
+            )
+            if applied is not None:
+                # The split stage re-cuts by the accepted plan; the review runs again.
+                self._pipe_start(request, asap, qa_path)
+                return
+            chosen = None
         if chosen is None:
             self._pipe_reset_buttons()
             self._pipe_status(

@@ -482,7 +482,7 @@ def rectify_image(
     return deskewed, "deskew", note
 
 
-def _write_pdf(pages: Sequence[Image.Image], destination: Path, *, dpi: float) -> None:
+def write_pdf(pages: Sequence[Image.Image], destination: Path, *, dpi: float) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     first, *rest = (page.convert("RGB") for page in pages)
     first.save(
@@ -546,7 +546,7 @@ def import_photos(
             continue
 
         destination = destination_dir / _output_filename(group, index)
-        _write_pdf(pages, destination, dpi=dpi)
+        write_pdf(pages, destination, dpi=dpi)
         submissions.append(
             StudentSubmission(token=group.token, output_pdf=destination, pages=tuple(page_sources))
         )

@@ -172,15 +172,16 @@ def scan_class_folder(folder: str | Path) -> ClassFolderScan:
     )
 
     scan: Path | None = None
+    canvas = _canvas_downloads(root, files)
     section_scans = section_files(bundles)
     if not section_scans:
         scan = _pick(
             ROLE_SCAN,
-            bundles,
+            bundles + canvas,
             preferred=lambda path: bool(_words(path) & _SCAN_WORDS),
             ambiguities=ambiguities,
         )
-    if scan is None and not bundles:
+    if scan is None and not bundles and not canvas:
         split_dirs = _split_pdf_dirs(root)
         # A subfolder of bundles that each name a section (scans/section-01.pdf,
         # scans/section-02.pdf) is several scans, not one student per PDF.
@@ -213,6 +214,12 @@ def scan_class_folder(folder: str | Path) -> ClassFolderScan:
         ambiguities.extend(roster_ambiguities)
 
     submissions = _find_submissions(root, ambiguities)
+    if scan is not None and roster is None and scan in canvas:
+        notes.append(
+            "a Canvas download without a roster: export the gradebook from "
+            "Canvas (Grades → Export) into this folder, and each file is "
+            "matched to its student's ID, which canvas-export needs"
+        )
 
     return ClassFolderScan(
         folder=root,
@@ -400,6 +407,8 @@ def describe_class_folder(
                 shown = "this folder"
             else:
                 shown = found.name + ("/" if found.is_dir() else "")
+            if role == ROLE_SCAN and _is_canvas_download(found):
+                shown += " (Canvas download: one PDF per student, named by Canvas)"
             lines.append(f"✓ {label:<15} {shown}")
         elif ambiguity is not None:
             names = ", ".join(path.name for path in ambiguity.candidates)
@@ -572,6 +581,52 @@ def _find_submissions(root: Path, ambiguities: list[Ambiguity]) -> Path | None:
         preferred=lambda path: path.name.lower() == _PIPELINE_SUBMISSIONS_DIR,
         ambiguities=ambiguities,
     )
+
+
+def _is_canvas_download(path: Path) -> bool:
+    from opengrader.core.submissions.canvas_download import looks_like_canvas_download
+
+    return looks_like_canvas_download(path)
+
+
+def _canvas_downloads(root: Path, files: list[Path]) -> list[Path]:
+    """Canvas "Download Submissions" zips in the folder, and folders one
+    unzipped to (Canvas's own name for it, submissions/, included). A folder
+    that is the unzipped copy of a zip beside it counts once, as the folder."""
+    from opengrader.core.submissions.canvas_download import looks_like_canvas_download
+
+    zips = [
+        path
+        for path in files
+        if path.suffix.lower() == ".zip" and looks_like_canvas_download(path)
+    ]
+    folders = [
+        child
+        for child in _visible_children(root)
+        if child.is_dir()
+        and child.name.lower() not in _SPLIT_DIR_NAMES
+        and looks_like_canvas_download(child)
+    ]
+    if zips and folders:
+        import zipfile
+
+        unzipped = {child.name for folder in folders for child in folder.iterdir()}
+
+        def _is_unzipped(archive: Path) -> bool:
+            try:
+                with zipfile.ZipFile(archive) as opened:
+                    names = {
+                        name.rsplit("/", 1)[-1]
+                        for name in opened.namelist()
+                        if not name.endswith("/")
+                    }
+            except (OSError, zipfile.BadZipFile):
+                return False
+            names = {name for name in names if name and not name.startswith(".")}
+            return bool(names) and names <= unzipped
+
+        zips = [archive for archive in zips if not _is_unzipped(archive)]
+    return zips + folders
 
 
 def _split_pdf_dirs(root: Path) -> list[Path]:

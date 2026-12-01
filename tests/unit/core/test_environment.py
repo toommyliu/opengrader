@@ -14,6 +14,7 @@ from opengrader.core.environment import (
     evaluate_ai_latency,
     evaluate_canvas_sak,
     evaluate_graphics,
+    evaluate_homebrew,
     evaluate_imports,
     evaluate_ollama,
     evaluate_optional_import,
@@ -147,22 +148,22 @@ def test_reachable_ollama_reports_each_missing_model_separately() -> None:
     )
     checks = evaluate_ollama(probe, vision_model="qwen2.5vl:7b", text_model="llama3.1:8b")
     by_name = {check.name: check for check in checks}
-    assert by_name["Ollama server"].status == "ready"
-    assert by_name["Ollama vision model"].status == "ready"
-    assert by_name["Ollama grading model"].status == "degraded"
-    assert by_name["Ollama grading model"].fix == "ollama pull llama3.1:8b"
+    assert by_name["Ollama server (optional local AI)"].status == "ready"
+    assert by_name["Ollama vision model (optional)"].status == "ready"
+    assert by_name["Ollama grading model (optional)"].status == "degraded"
+    assert by_name["Ollama grading model (optional)"].fix == "ollama pull llama3.1:8b"
 
 
 def test_one_model_serving_both_roles_is_not_reported_twice() -> None:
     probe = OllamaProbe(host="h", reachable=True, models=("qwen2.5vl:7b",))
     checks = evaluate_ollama(probe, vision_model="qwen2.5vl:7b", text_model="qwen2.5vl:7b")
-    assert [check.name for check in checks] == ["Ollama server", "Ollama vision model"]
+    assert [check.name for check in checks] == ["Ollama server (optional local AI)", "Ollama vision model (optional)"]
 
 
 def test_missing_vision_model_names_the_pull_command() -> None:
     probe = OllamaProbe(host="h", reachable=True, models=("llama3.1:8b",))
     checks = evaluate_ollama(probe, vision_model="qwen2.5vl:7b")
-    vision = next(check for check in checks if check.name == "Ollama vision model")
+    vision = next(check for check in checks if check.name == "Ollama vision model (optional)")
     assert vision.status == "degraded"
     assert vision.fix == "ollama pull qwen2.5vl:7b"
 
@@ -606,6 +607,9 @@ def test_the_exit_criterion_a_ready_cloud_provider_reports_ready_without_ollama(
     monkeypatch.setattr(
         environment, "probe_canvas_sak", lambda: ToolProbe(found=True, path="/usr/local/bin/canvas-sak")
     )
+    monkeypatch.setattr(
+        environment, "probe_homebrew", lambda: ToolProbe(found=True, path="/opt/homebrew/bin/brew")
+    )
     monkeypatch.setattr(app_config, "available_models", lambda _resolved: ["model-a"])
 
     ai = _cloud()
@@ -659,4 +663,82 @@ def test_local_provider_probes_the_ollama_host_argument_not_the_resolved_host(
 
     assert seen["host"] == "http://argument-host:11434"
     by_name = {check.name: check for check in report.checks}
-    assert by_name["Ollama vision model"].fix == "ollama pull argument-vision-model"
+    assert by_name["Ollama vision model (optional)"].fix == "ollama pull argument-vision-model"
+
+
+# --- Homebrew (optional, Mac only) -------------------------------------------
+
+
+def test_homebrew_found_is_ready_and_says_what_uses_it() -> None:
+    from opengrader.core.environment import HOMEBREW_CHECK_NAME
+
+    check = evaluate_homebrew(
+        ToolProbe(found=True, path="/opt/homebrew/bin/brew", version_text="Homebrew 4.4.1")
+    )
+
+    assert check.name == HOMEBREW_CHECK_NAME
+    assert "(optional)" in check.name
+    assert check.status == "ready"
+    assert "Homebrew 4.4.1 at /opt/homebrew/bin/brew" in check.detail
+    assert "Install Tesseract" in check.detail
+
+
+def test_homebrew_missing_is_never_broken_and_names_the_official_command() -> None:
+    from opengrader.core.homebrew import HOMEBREW_INSTALL_COMMAND
+
+    check = evaluate_homebrew(ToolProbe(found=False))
+
+    assert check.status == "degraded"
+    assert check.impact.startswith("Optional:")
+    assert "https://brew.sh" in check.impact
+    assert "Set up Homebrew" in check.impact
+    assert check.fix == HOMEBREW_INSTALL_COMMAND
+
+
+def _quiet_report(monkeypatch: pytest.MonkeyPatch, *, platform: str, brew: ToolProbe):
+    import opengrader.core.environment as environment
+    from opengrader.core.environment import build_environment_report
+
+    monkeypatch.setattr(environment.sys, "platform", platform)
+    monkeypatch.setattr(
+        environment,
+        "probe_ollama",
+        lambda host, **kwargs: OllamaProbe(host=host, reachable=False, error="off"),
+    )
+    probed: list[bool] = []
+
+    def probe() -> ToolProbe:
+        probed.append(True)
+        return brew
+
+    monkeypatch.setattr(environment, "probe_homebrew", probe)
+    report = build_environment_report(
+        vision_model="v", text_model=None, ollama_host="http://h:1", check_graphics=False
+    )
+    return report, probed
+
+
+def test_a_mac_report_has_the_homebrew_row_right_after_tesseract(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from opengrader.core.environment import HOMEBREW_CHECK_NAME, TESSERACT_CHECK_NAME
+
+    report, probed = _quiet_report(
+        monkeypatch, platform="darwin", brew=ToolProbe(found=False)
+    )
+
+    names = [check.name for check in report.checks]
+    assert probed == [True]
+    assert names[names.index(TESSERACT_CHECK_NAME) + 1] == HOMEBREW_CHECK_NAME
+    assert all(check.name != HOMEBREW_CHECK_NAME for check in report.broken)
+
+
+def test_homebrew_is_not_checked_off_a_mac(monkeypatch: pytest.MonkeyPatch) -> None:
+    from opengrader.core.environment import HOMEBREW_CHECK_NAME
+
+    report, probed = _quiet_report(
+        monkeypatch, platform="linux", brew=ToolProbe(found=False)
+    )
+
+    assert probed == []
+    assert HOMEBREW_CHECK_NAME not in [check.name for check in report.checks]

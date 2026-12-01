@@ -153,3 +153,11 @@ def test_the_client_config_starts_this_install_on_this_copy(packet: Path) -> Non
     assert name == f"opengrader-{packet.name}"
     assert entry == {"command": "/py", "args": ["-m", "opengrader", "agent", "mcp", "--packet", str(packet)]}
     assert "claude mcp add" in client_instructions(packet)
+
+
+def test_a_grading_packet_offers_no_layout_tools(packet: Path) -> None:
+    server = McpServer(packet)
+    names = {tool["name"] for tool in _call(server, "tools/list")["result"]["tools"]}
+    assert "grade" in names and not {n for n in names if n.startswith("layout_")}
+    refused = _call(server, "tools/call", {"name": "layout_show", "arguments": {}})
+    assert refused["error"]["code"] == -32602

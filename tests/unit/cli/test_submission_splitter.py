@@ -654,3 +654,165 @@ def test_every_n_without_a_page_count_or_template_is_refused(tmp_path: Path) -> 
         )
 
     assert stopped.value.code == 2
+
+
+# --- Cutting where a split plan says each paper starts ----------------------
+
+
+def _image_only_bundle(path: Path, pages: int) -> Path:
+    """A scan with no text layer: every page is one picture."""
+    doc = fitz.open()
+    for index in range(pages):
+        page = doc.new_page(width=612, height=792)
+        pixmap = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 60, 80), False)
+        pixmap.set_rect(pixmap.irect, (255, 255, 255))
+        pixmap.set_rect(fitz.IRect(5, 5 + index % 60, 55, 15 + index % 60), (0, 0, 0))
+        page.insert_image(page.rect, pixmap=pixmap)
+    doc.save(str(path))
+    doc.close()
+    return path
+
+
+def _write_plan(path: Path, scan: Path, starts, pages: int | None = None) -> Path:
+    import json
+
+    from opengrader.core.pages.split_plan import scan_digest
+
+    path.write_text(json.dumps({
+        "scan_name": scan.name,
+        "scan_sha256": scan_digest(scan),
+        "page_count": pages if pages is not None else len(PdfReader(str(scan)).pages),
+        "starts": list(starts),
+    }))
+    return path
+
+
+def _split_with_plan(bundle: Path, out: Path, plan: Path, *extra: str, messages=None) -> None:
+    submission_splitter.run_cli(
+        ["--input", str(bundle), "--output", str(out), "--split-plan", str(plan), *extra],
+        status_callback=(messages.append if messages is not None else lambda _message: None),
+    )
+
+
+def test_a_split_plan_cuts_where_it_says_each_paper_starts(tmp_path: Path, monkeypatch) -> None:
+    from opengrader.core.pages.split_review import pending_split_findings
+    from opengrader.core.submissions.splitter import read_scan_warnings
+
+    _no_ollama(monkeypatch)
+    bundle = _image_only_bundle(tmp_path / "scans.pdf", 18)
+    plan = _write_plan(tmp_path / "split-plan.json", bundle, (1, 7, 12))
+    out = tmp_path / "split"
+
+    _split_with_plan(bundle, out, plan, "--pages-per-submission", "6", "--extra-work-pages")
+
+    written = sorted(out.glob("*.pdf"))
+    assert [pdf.name for pdf in written] == [
+        "submission-0001.pdf", "submission-0002.pdf", "submission-0003.pdf",
+    ]
+    assert [len(PdfReader(str(pdf)).pages) for pdf in written] == [6, 5, 7]
+    # The same sidecars and review as a cut every N pages: a paper of the
+    # wrong length is flagged, so a wrong plan still waits for a person.
+    assert read_scan_warnings(written[0]) == ()
+    assert "incomplete scan" in read_scan_warnings(written[1])[0]
+    assert read_extra_pages_map(out).keys() == {p.stem for p in written}
+    assert {name for f in pending_split_findings(out) for name in f.names} >= {
+        "submission-0002", "submission-0003",
+    }
+
+
+def test_a_split_plan_turns_pages_upright_like_every_n(tmp_path: Path, monkeypatch, upside_down) -> None:
+    _no_ollama(monkeypatch)
+    bundle = _bundle(tmp_path / "scans.pdf", 4)
+    plan = _write_plan(tmp_path / "split-plan.json", bundle, (1, 2))
+    out = tmp_path / "split"
+
+    _split_with_plan(bundle, out, plan)
+
+    assert [len(PdfReader(str(p)).pages) for p in sorted(out.glob("*.pdf"))] == [1, 3]
+    assert all(page.rotation == 180 for page in PdfReader(str(out / "submission-0002.pdf")).pages)
+
+
+def test_a_split_plan_for_another_scan_is_refused(tmp_path: Path, monkeypatch, capsys) -> None:
+    _no_ollama(monkeypatch)
+    other = _bundle(tmp_path / "other.pdf", 3)
+    bundle = _bundle(tmp_path / "scans.pdf", 4)
+    plan = _write_plan(tmp_path / "split-plan.json", other, (1, 2), pages=4)
+    out = tmp_path / "split"
+
+    with pytest.raises(SystemExit) as stopped:
+        _split_with_plan(bundle, out, plan)
+
+    assert stopped.value.code == 2
+    assert "made for other.pdf" in capsys.readouterr().err
+    assert not list(out.glob("*.pdf"))
+
+
+@pytest.mark.parametrize(
+    ("starts", "pages", "words"),
+    [((1, 7), 4, "not in the scan"), ((2, 3), 4, "page 1"), ((1, 3, 6), 6, "has 4 page(s)")],
+)
+def test_an_invalid_split_plan_is_refused(tmp_path: Path, monkeypatch, capsys, starts, pages, words) -> None:
+    _no_ollama(monkeypatch)
+    bundle = _bundle(tmp_path / "scans.pdf", 4)
+    plan = _write_plan(tmp_path / "split-plan.json", bundle, starts, pages=pages)
+
+    with pytest.raises(SystemExit) as stopped:
+        _split_with_plan(bundle, tmp_path / "split", plan)
+
+    assert stopped.value.code == 2
+    assert words in capsys.readouterr().err
+    assert not (tmp_path / "split").exists() or not list((tmp_path / "split").glob("*.pdf"))
+
+
+def test_a_split_plan_takes_no_other_way_of_cutting(tmp_path: Path) -> None:
+    bundle = _bundle(tmp_path / "scans.pdf", 4)
+    plan = _write_plan(tmp_path / "split-plan.json", bundle, (1, 3))
+
+    with pytest.raises(SystemExit) as stopped:
+        _split_with_plan(bundle, tmp_path / "split", plan, "--split", "every-n", "--pages-per-submission", "2")
+
+    assert stopped.value.code == 2
+
+
+def test_papers_an_earlier_split_made_do_not_survive_a_shorter_cut(tmp_path: Path, monkeypatch) -> None:
+    from opengrader.core.submissions.scan_notes import SCAN_WARNINGS_SUFFIX, note_path
+
+    _no_ollama(monkeypatch)
+    bundle = _bundle(tmp_path / "scans.pdf", 6)
+    out = tmp_path / "split"
+    submission_splitter.run_cli(
+        ["--input", str(bundle), "--output", str(out), "--pages-per-submission", "2",
+         "--extra-work-pages"],
+        status_callback=lambda _message: None,
+    )
+    assert len(list(out.glob("*.pdf"))) == 3
+    # Files the splitter did not write: kept whatever their name.
+    (out / "teacher-notes.pdf").write_bytes(b"%PDF-1.4\n")
+    (out / "submission-0099.pdf").write_bytes(b"%PDF-1.4\n")
+    plan = _write_plan(tmp_path / "split-plan.json", bundle, (1, 4))
+    messages: list[str] = []
+
+    _split_with_plan(bundle, out, plan, "--extra-work-pages", messages=messages)
+
+    assert sorted(p.name for p in out.glob("*.pdf")) == [
+        "submission-0001.pdf", "submission-0002.pdf", "submission-0099.pdf", "teacher-notes.pdf",
+    ]
+    assert not note_path(out / "submission-0003.pdf", SCAN_WARNINGS_SUFFIX).exists()
+    assert "submission-0003" not in read_extra_pages_map(out)
+    assert "Removed 1 split PDF(s)" in _messages(messages)
+
+
+def test_scan_pages_whose_starts_are_unclear_stop_with_a_reason_the_pipeline_can_read(
+    tmp_path: Path, monkeypatch
+) -> None:
+    bundle = _numbered_bundle(tmp_path / "scans.pdf", [1, 2, 3] * 3)
+    _unreadable_catalog(monkeypatch, bundle, pages=9, length=3)
+
+    with pytest.raises(submission_splitter.StartsUnclear) as stopped:
+        submission_splitter.run_cli(
+            ["--input", str(bundle), "--output", str(tmp_path / "split")],
+            status_callback=lambda _message: None,
+        )
+
+    assert stopped.value.reason == "no page was read as the first page of a paper"
+    assert "--split-plan" in str(stopped.value.code)

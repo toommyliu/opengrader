@@ -1359,3 +1359,45 @@ def test_summary_says_how_many_papers_are_not_on_the_roster(tmp_path, capsys) ->
     out = capsys.readouterr().out
     assert "1 of 2 papers isn't matched to the class roster." in out
     assert "shift+R" in out
+
+
+def test_a_run_paused_because_paper_starts_are_unclear_says_the_three_ways_on(
+    tmp_path, captured, capsys
+) -> None:
+    from opengrader.core.pipeline import PipelineRequest, split_starts_detail
+
+    request = PipelineRequest(scan=tmp_path / "bundle.pdf", output_dir=tmp_path / "cohort")
+    captured["report"] = _report(
+        tmp_path,
+        _outcome(STAGE_SCAN_CHECK, StageStatus.RAN),
+        StageOutcome(
+            stage=STAGE_SPLIT, status=StageStatus.PAUSED, message="can't tell where each paper starts",
+            detail=split_starts_detail(request, "no page was read as the first page of a paper"),
+        ),
+        submissions=0,
+    )
+
+    code = _exit_status(_argv(tmp_path))
+
+    out = capsys.readouterr().out
+    assert code == 0 and "publication" not in captured
+    assert "Paused at the split" in out
+    assert "--pages-per-submission N" in out and "opengrader agent layout prepare --split" in out
+    assert "split-starts:" not in out
+
+
+def test_a_split_plan_refused_after_reading_stops_with_how_to_mend(tmp_path, captured, capsys) -> None:
+    captured["report"] = _report(
+        tmp_path,
+        StageOutcome(
+            stage=STAGE_SPLIT, status=StageStatus.BLOCKED, message="not cut again",
+            detail="split-plan:\nTo mend a paper, run opengrader merge-submissions.",
+        ),
+    )
+
+    code = _exit_status(_argv(tmp_path))
+
+    out = capsys.readouterr().out
+    assert code == 2
+    assert "the accepted split plan was not applied" in out and "merge-submissions" in out
+    assert "--force" not in out and "split-plan:" not in out

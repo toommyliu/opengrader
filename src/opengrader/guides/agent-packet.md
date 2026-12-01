@@ -46,7 +46,9 @@ folder.
    what the student wrote. Use `--question q2` to stay on one question.
    A task with `image_withheld` set has no image because it may show the
    student's name: grade it from the text only if that is clearly enough,
-   otherwise leave it for the teacher.
+   otherwise leave it for the teacher. Black boxes on an image (`image_check`
+   is `painted`) hide a name or ID: grade what is visible, and tell the
+   teacher which task it was if a box seems to cover part of the answer.
 3. For each task, **look at `response_image`**. The OCR text is often wrong
    for handwriting. If it is wrong or empty and you can read the image, record
    what the student wrote:

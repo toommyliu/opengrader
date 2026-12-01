@@ -13,6 +13,7 @@ from opengrader.core.grading.answer_cache import AnswerGradeCache, answer_grade_
 from opengrader.core.grading.ownership import AutoGrades, Owner, same_points
 from opengrader.core.grading.llm_grader import (
     GenerateFn,
+    ScrubFn,
     GradeSuggestion,
     format_ai_analysis,
 )
@@ -24,6 +25,7 @@ from opengrader.core.grading.solutions import (
     solution_entries_for_submission,
     solution_version_for_submission,
 )
+from opengrader.core.identity_scrub import NO_ROSTER, IdentityScrubber
 from opengrader.core.llm import LLMError
 from opengrader.core.submissions.printed_text import response_without_printed_text
 from opengrader.core.qa_file import QADocument
@@ -122,6 +124,7 @@ def grade_student_file(
     journal: "RunJournal | None" = None,
     auto_grades: AutoGrades | None = None,
     overwrite_grades: bool = False,
+    identities: IdentityScrubber = NO_ROSTER,
 ) -> tuple[str, ...]:
     """Grade one submission file in place. Returns the questions where a
     person's grade was kept although auto-grading would score them otherwise.
@@ -129,6 +132,11 @@ def grade_student_file(
     With `auto_grades`, a grade a person gave is never scored over (see
     `ownership`); `overwrite_grades` re-scores those too. The caller saves
     `auto_grades` once its run is over.
+
+    `identities` holds the class roster. Whatever the model is sent, this
+    student's own name/ID (from the file) and the roster's IDs and full names
+    are scrubbed from the answer text in the prompt; the answer cache keys and
+    the file are untouched.
     """
     document = load_student_submission_markdown(student_path)
     if qa_doc.version_questions:
@@ -146,6 +154,7 @@ def grade_student_file(
     solutions = solution_entries_for_submission(qa_doc, document)
     version = solution_version_for_submission(qa_doc, document)
     cache = answer_cache if answer_cache is not None else AnswerGradeCache()
+    own_scrub = identities.for_students([(document.student_name, document.student_id)])
 
     content = student_path.read_text()
     updated = content
@@ -199,6 +208,7 @@ def grade_student_file(
                 response=response,
                 entry=entry,
                 llm_generate=llm_generate,
+                scrub=own_scrub,
                 cache=cache,
                 key=answer_grade_key(
                     question_id=question.question_id,
@@ -393,6 +403,7 @@ def _suggest_or_warn(
     response: str,
     entry: SolutionEntry,
     llm_generate: GenerateFn,
+    scrub: ScrubFn,
     cache: AnswerGradeCache,
     key,  # noqa: ANN001
 ) -> GradeSuggestion | None:
@@ -406,6 +417,7 @@ def _suggest_or_warn(
                 rubric_options=list(entry.rubric_options),
                 possible_points=entry.points,
                 generate=llm_generate,
+                scrub=scrub,
             ),
         )
     except LLMError as exc:

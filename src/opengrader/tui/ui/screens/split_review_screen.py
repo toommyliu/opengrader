@@ -28,13 +28,17 @@ from opengrader.tui.ui.button_roles import OutlineButtons
 if TYPE_CHECKING:  # pragma: no cover - importing it at startup would load OpenCV
     from opengrader.core.pages.split_review import SplitFinding
 
+# What the dialog is dismissed with when the teacher wants their AI assistant
+# to mark where each paper starts instead (the caller opens that dialog).
+ASK_ASSISTANT = "ask-assistant"
+
 # Checkbox labels cannot wrap.
 _LABEL_WIDTH = 44
 
 
-class SplitReviewScreen(OutlineButtons, ModalScreen[tuple[str, ...] | None]):
+class SplitReviewScreen(OutlineButtons, ModalScreen[tuple[str, ...] | str | None]):
     """Dismisses with the keys of the fixes to apply (the rest are kept as
-    split), or None to stop."""
+    split), ASK_ASSISTANT, or None to stop."""
 
     BINDINGS = [Binding("escape", "stop", "Stop")]
 
@@ -127,6 +131,7 @@ class SplitReviewScreen(OutlineButtons, ModalScreen[tuple[str, ...] | None]):
             with Horizontal(id="split-review-buttons"):
                 yield Button("Stop and fix them myself", id="split-review-stop")
                 yield Button("Open folder", id="split-review-folder", classes=button_roles.OPEN)
+                yield Button("Ask my AI assistant…", id="split-review-assistant", classes=button_roles.OPEN)
                 yield Button("Continue", id="split-review-continue", variant="primary")
 
     def on_mount(self) -> None:
@@ -161,6 +166,11 @@ class SplitReviewScreen(OutlineButtons, ModalScreen[tuple[str, ...] | None]):
             open_in_external_viewer(path)
         except ExternalViewerError as exc:
             self.app.notify(f"{exc} The PDFs are in {self._split_dir}.", severity="warning")
+
+    @on(Button.Pressed, "#split-review-assistant")
+    def _on_assistant(self, event: Button.Pressed) -> None:
+        event.stop()
+        self.dismiss(ASK_ASSISTANT)
 
     @on(Button.Pressed, "#split-review-stop")
     def _on_stop(self, event: Button.Pressed) -> None:

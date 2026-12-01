@@ -869,6 +869,27 @@ _SCRIPT_ROWS: list[tuple[str, str]] = [
         "'Import phone photos'. CLI: opengrader photo-import.",
     ),
     (
+        "Canvas downloads",
+        "When students upload their work to Canvas, choose 'Download "
+        "Submissions' on the Canvas assignment and put the zip (or the folder "
+        "it unzips to) in the class folder. Opengrader finds it by itself: each "
+        "student's uploads become one PDF (several files are joined, photos "
+        "straightened; Word files are listed, not graded), and the file names "
+        "Canvas gave them say who each paper belongs to, so a blank or unreadable "
+        "name on the page does not matter. If the writing names someone else, "
+        "the paper is flagged for you to look. A Canvas gradebook export used as "
+        "the roster matches every file exactly. CLI: opengrader canvas-import.",
+    ),
+    (
+        "Answers on students' own paper",
+        "Work written on plain paper has no printed boxes, so each answer is cut "
+        "from the number the student wrote beside it (1.  2)  Q3  #4) down to the "
+        "next. A question whose number could not be read shows the part of the "
+        "pages it must be on, and the paper is flagged; grade from that, or say "
+        "where the answer is: draw a box in the browser ('Mark where the answer "
+        "is'), or CLI: opengrader answer-cuts.",
+    ),
+    (
         "Region map",
         "Grade an assignment Opengrader didn't generate — the one written in "
         "Word, typeset in LaTeX, or photocopied from a paper original years "

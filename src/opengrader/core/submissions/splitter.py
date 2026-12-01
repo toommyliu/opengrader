@@ -52,28 +52,43 @@ def plan_submission_ranges(
             f"end_page ({last_page}) exceeds total pages in input PDF ({total_pages})"
         )
 
+    # Every N pages is one way of choosing where papers start; the cut itself
+    # is the same as for any other choice of starts (a split plan, say).
+    return ranges_at_starts(
+        list(range(start_page, last_page + 1, pages_per_submission)),
+        last_page=last_page,
+        expected_pages=pages_per_submission,
+        filename_prefix=filename_prefix,
+        zero_pad_width=zero_pad_width,
+    )
+
+
+def ranges_at_starts(
+    starts: list[int] | tuple[int, ...],
+    *,
+    last_page: int,
+    expected_pages: int | None,
+    filename_prefix: str = "submission",
+    zero_pad_width: int = 4,
+) -> list[SubmissionPageRange]:
+    """One submission from each start page (1-based, increasing) to the page
+    before the next start, the last one to `last_page`. A submission whose
+    length is not `expected_pages` carries a scan warning (none when the
+    expected length is unknown)."""
     from .boundary import submission_warnings
 
     prefix = _sanitize_filename(filename_prefix)
-    ranges: list[SubmissionPageRange] = []
-
-    current_start = start_page
-    index = 1
-    while current_start <= last_page:
-        current_end = min(current_start + pages_per_submission - 1, last_page)
-        ranges.append(
-            SubmissionPageRange(
-                name=f"{prefix}-{index:0{zero_pad_width}d}",
-                start_page=current_start,
-                end_page=current_end,
-                expected_pages=pages_per_submission,
-                warnings=submission_warnings(current_end - current_start + 1, pages_per_submission),
-            )
+    ends = [start - 1 for start in starts[1:]] + [last_page]
+    return [
+        SubmissionPageRange(
+            name=f"{prefix}-{index:0{zero_pad_width}d}",
+            start_page=start,
+            end_page=end,
+            expected_pages=expected_pages,
+            warnings=submission_warnings(end - start + 1, expected_pages),
         )
-        current_start = current_end + 1
-        index += 1
-
-    return ranges
+        for index, (start, end) in enumerate(zip(starts, ends), start=1)
+    ]
 
 
 def split_scanned_submission_pdf(

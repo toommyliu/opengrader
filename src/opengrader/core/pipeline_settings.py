@@ -274,3 +274,70 @@ def _relative(root: Path, value: str) -> str:
 def _absolute(root: Path, value: str) -> str:
     path = Path(value)
     return str(path if path.is_absolute() else root / path)
+
+
+def request_for_class_folder(folder: str | Path):  # noqa: ANN201 - PipelineRequest, imported lazily
+    """The `PipelineRequest` a run of this class folder would use: what the
+    folder scan finds, overridden by what the card saved for it.
+
+    For code that needs to know what a run would read (which scan the split
+    stage cuts, which roster it matches) without running anything, such as
+    the assistant's split folder. A plain `opengrader run` still builds its
+    request from its own flags (`cli/run.py`); this follows the same rules
+    for the settings it shares. Raises ValueError when no scan can be chosen.
+    """
+    from opengrader.core.class_folder import scan_class_folder
+    from opengrader.core.pipeline import PipelineRequest
+    from opengrader.core.roster import parse_roster_arg
+
+    root = Path(folder).expanduser().resolve()
+    found = scan_class_folder(root)
+    saved = load_folder_settings(root)
+
+    def absolute(entries: tuple[str, ...]) -> tuple[str, ...]:
+        # `PDF[=SECTION]` lines are kept as typed; a relative one is the folder's.
+        result = []
+        for entry in entries:
+            path, name = parse_roster_arg(entry)
+            if not path.is_absolute() and (root / path).exists():
+                path = (root / path).resolve()
+            result.append(f"{path}={name}" if name else str(path))
+        return tuple(result)
+
+    scan = Path(saved.scan) if saved and saved.scan else found.scan
+    section_scans: tuple[str, ...] = ()
+    if saved is not None and saved.use_section_scans and saved.section_scans:
+        section_scans = absolute(saved.section_scans)
+    elif scan is None and found.section_scans:
+        section_scans = tuple(f"{item.path}={item.section}" for item in found.section_scans)
+    if section_scans:
+        scan = Path(os.path.commonpath([str(parse_roster_arg(entry)[0].resolve().parent) for entry in section_scans]))
+    if scan is None:
+        ambiguity = found.ambiguity("scan")
+        if ambiguity is not None:
+            names = ", ".join(path.name for path in ambiguity.candidates)
+            raise ValueError(f"more than one file in {root.name} could be the scan ({names}); choose one in the pipeline card")
+        raise ValueError(f"no scanned bundle or folder of split PDFs found in {root}")
+
+    if saved is not None:
+        roster = Path(saved.roster) if saved.use_roster and saved.roster else None
+        template = Path(saved.blank_template) if saved.use_template and saved.blank_template else None
+        region_map = Path(saved.region_map) if saved.use_region_map and saved.region_map else None
+        section_rosters = absolute(saved.section_rosters) if saved.use_section_rosters else ()
+        pages = saved.pages_per_submission
+    else:
+        roster, template, region_map, pages = found.roster, found.blank_template, None, None
+        section_rosters = tuple(f"{item.path}={item.section}" for item in found.section_rosters) if section_scans else ()
+    qa = Path(saved.qa_file) if saved and saved.qa_file else found.qa_file
+    return PipelineRequest(
+        scan=scan,
+        output_dir=root,
+        qa_file=qa,
+        roster=roster,
+        section_rosters=section_rosters,
+        section_scans=section_scans,
+        blank_template=template if region_map is None else None,
+        region_map=region_map,
+        pages_per_submission=pages,
+        fixed_split=bool(load_split_choice(root)) and bool(pages or template),
+    )

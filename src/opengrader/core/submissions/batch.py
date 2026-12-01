@@ -61,6 +61,9 @@ class ExtractionJob:
     bubble_form_key: str | None = None
     source_sha256: str = ""
     page_catalog: "PageCatalog | None" = None
+    # The answer key's questions, one outline per version: what a paper
+    # written from scratch is searched for (`pages/freeform.py`).
+    answer_key_outlines: tuple = ()
 
     @property
     def key(self) -> str:
@@ -174,6 +177,7 @@ def _execute_job(
             save_layout_debug=job.save_layout_debug,
             blank_assignment_template=job.blank_assignment_template,
             page_catalog=job.page_catalog,
+            answer_key_outlines=job.answer_key_outlines,
             roster=job.roster,
             refresh_layout=job.refresh_layout,
             resolve_ambiguous=None,
@@ -341,6 +345,7 @@ def _execute_job_inline(
             save_layout_debug=job.save_layout_debug,
             blank_assignment_template=job.blank_assignment_template,
             page_catalog=job.page_catalog,
+            answer_key_outlines=job.answer_key_outlines,
             roster=job.roster,
             refresh_layout=job.refresh_layout,
             resolve_ambiguous=resolve_ambiguous,

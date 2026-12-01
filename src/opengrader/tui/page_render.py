@@ -5,7 +5,6 @@ from io import BytesIO
 from pathlib import Path
 
 from opengrader.core.pdf_utils import draw_page_overlays, render_pdf_page
-from opengrader.core.submissions.identity_redaction import plan_identity_redaction
 from opengrader.core.submissions.page_context import PageContextEntry
 
 DEFAULT_PAGE_DPI = 200
@@ -28,7 +27,10 @@ def render_page_context_png(
     *,
     dpi: int = DEFAULT_PAGE_DPI,
     redact_identity: bool = False,
+    identity: tuple[str, str] | None = None,
 ) -> PageRenderOutcome:
+    """identity: the student's (name, ID); with redact_identity, also painted
+    wherever it is written on the page, not only in the labelled fields."""
     if not pdf_path:
         return PageRenderOutcome(
             False, reason="No source scan is recorded for this submission."
@@ -49,16 +51,34 @@ def render_page_context_png(
     redactions: tuple[tuple[float, float, float, float], ...] = ()
     note = ""
     if redact_identity:
-        plan = plan_identity_redaction(image, protect=entry.highlights)
-        if not plan.available:
+        # The same painting the AI-assistant layout folders use (imported
+        # here: it pulls in the agent package): the Name/ID header fields,
+        # the area by every Name/ID label read every way up (a student may
+        # write on the rule above the label; a sheet may be fed in upside
+        # down), QR codes, and this student's own name and ID. Never over
+        # the answer being graded.
+        from opengrader.core.agent.page_redaction import identity_paint_boxes
+
+        try:
+            plan = identity_paint_boxes(
+                image,
+                protect=entry.highlights,
+                identities=(identity,) if identity and any(identity) else (),
+            )
+        except Exception as exc:  # noqa: BLE001 - a page not checked is not shown
+            plan = None
+            failure = f"the identity fields could not be located ({exc.__class__.__name__})"
+        else:
+            failure = "" if plan.available else plan.reason
+        if plan is None or not plan.available:
             return PageRenderOutcome(
                 False,
                 reason=(
                     "Anonymous grading hides whole pages here: "
-                    f"{plan.reason}. Turn on teacher mode (t) to view them."
+                    f"{failure}. Turn on teacher mode (t) to view them."
                 ),
             )
-        redactions = plan.bands
+        redactions = plan.bands(image.size)
         note = plan.reason
 
     try:

@@ -10,11 +10,11 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[3]
 WRAPPER_SOURCE = REPO_ROOT / "packaging" / "opengrader"
 
-CHECKOUT_DIRNAME = "Samsung T5 1"
+CHECKOUT_DIRNAME = "External Drive 1"
 
 
-def _make_checkout(root: Path, name: str = "group-project-group-14") -> Path:
-    checkout = root / CHECKOUT_DIRNAME / "CMPE 195" / name
+def _make_checkout(root: Path, name: str = "opengrader") -> Path:
+    checkout = root / CHECKOUT_DIRNAME / "Course Folder" / name
     (checkout / "src" / "opengrader").mkdir(parents=True)
     (checkout / "pyproject.toml").write_text(
         '[project]\nname = "opengrader"\nversion = "1.0"\n', encoding="utf-8"

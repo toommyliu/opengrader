@@ -1,9 +1,87 @@
 import { workspaceUrl } from '@/api/client';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { Crosshair, TriangleAlert } from 'lucide-react';
 import type { Answer, Question } from '@/api/queries';
+import { answerCutsQuery } from '@/api/cuts';
+import { questionLabel } from '@/lib/answer-cuts';
 import { GradingText } from './grading-text';
 import { AnswerCrop } from './answer-crop';
+import { AnswerCutSheet } from './answer-cut-sheet';
 import { GradePanel } from './grade-panel';
+import { Alert, AlertDescription, AlertTitle } from './ui/alert';
+import { Button } from './ui/button';
+
+/**
+ * For a paper the student wrote on their own pages: says when this answer's
+ * crop is only where it must be (its number was not found), and lets the
+ * grader draw where it is. Shown only in a class folder opened from classic,
+ * the one place crops can be moved by hand.
+ */
+function AnswerCutControls({
+  assignmentId,
+  submissionId,
+  questionId,
+}: {
+  assignmentId: string;
+  submissionId: number;
+  questionId: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const { data: cuts } = useQuery(answerCutsQuery(assignmentId, submissionId));
+  const cut = cuts?.questions.find((q) => q.question_id === questionId);
+  if (!cuts || !cut) return null;
+  const sheet = (
+    <AnswerCutSheet
+      assignmentId={assignmentId}
+      submissionId={submissionId}
+      questionId={questionId}
+      cuts={cuts}
+      open={open}
+      onOpenChange={setOpen}
+    />
+  );
+  if (cut.by === 'guess') {
+    return (
+      <>
+        <Alert className="mb-3">
+          <TriangleAlert aria-hidden="true" />
+          <AlertTitle>
+            {questionLabel(questionId)}’s number was not found on this paper
+          </AlertTitle>
+          <AlertDescription>
+            This shows the part of the pages where the answer must be. Grade
+            from it, or mark exactly where the answer is.
+            <Button
+              size="sm"
+              variant="outline"
+              className="mt-2"
+              onClick={() => setOpen(true)}
+            >
+              <Crosshair aria-hidden="true" />
+              Mark where the answer is
+            </Button>
+          </AlertDescription>
+        </Alert>
+        {sheet}
+      </>
+    );
+  }
+  return (
+    <>
+      <Button
+        size="sm"
+        variant="ghost"
+        className="mt-2"
+        onClick={() => setOpen(true)}
+      >
+        <Crosshair aria-hidden="true" />
+        Fix where this answer is
+      </Button>
+      {sheet}
+    </>
+  );
+}
 
 export function AnswerView({
   assignmentId,
@@ -66,6 +144,11 @@ export function AnswerView({
                   <GradingText>{answer.response_text}</GradingText>
                 </div>
               )}
+              <AnswerCutControls
+                assignmentId={assignmentId}
+                submissionId={submissionId}
+                questionId={question.id}
+              />
               {answer.response_image_url ? (
                 <AnswerCrop
                   key={answer.response_image_url}

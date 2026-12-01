@@ -4,7 +4,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from threading import Event, Lock
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import unquote
 from uuid import uuid4
 
@@ -31,6 +31,7 @@ from opengrader.core.grading.rubric_draft import (
     sample_answers,
     validate_rubric_draft,
 )
+from opengrader.core.identity_scrub import IdentityScrubber
 from opengrader.core.llm.transport import redact
 from opengrader.core.qa_file import QARubricItem, find_qa_question, parse_qa_markdown
 from opengrader.core.qa_file.markdown import _rubric_from_flat_options
@@ -127,6 +128,31 @@ def _ungraded(
         if question_id in submission.question_scores
         and submission.question_scores[question_id] is None
     ]
+
+
+def _roster(
+    workspace: Workspace, assignment_id: str
+) -> tuple[IdentityScrubber, dict[str, tuple[str, str]]]:
+    """The workspace's students table as a scrubber, and who each submission is.
+
+    Names and IDs of every student (and the answer's own author) are taken out
+    of the text sent to the model; submissions are keyed like answer-group
+    members, by `str(submission.id)`.
+    """
+    own = {
+        str(s.id): (s.student_name, s.student_id)
+        for s in workspace.submissions(assignment_id)
+    }
+    return IdentityScrubber(own.values()), own
+
+
+def _class_reader(reader: Any, workspace: Workspace, assignment_id: str) -> Any:
+    """The vision reader, told who the class is: a cloud reader paints these
+    students' names and IDs out of each answer crop before sending it
+    (`vision_reader.GuardedVisionReader.with_classmates`); a local one ignores it."""
+    from opengrader.core.ocr.vision_reader import with_classmates
+
+    return with_classmates(reader, _roster(workspace, assignment_id)[1].values())
 
 
 def _unread(answers: list[Answer]) -> list[Answer]:
@@ -338,7 +364,7 @@ def add_ai_draft_routes(
             unread = _unread(answers)
             if unread:
                 app_config.ensure_ready(resolved, purpose="vision")
-                reader = app_config.vision_reader(resolved)
+                reader = _class_reader(app_config.vision_reader(resolved), workspace, assignment_id)
                 for answer in unread:
                     if from_thread.run(request.is_disconnected):
                         raise HTTPException(499, "Rubric drafting was cancelled.")
@@ -377,8 +403,15 @@ def add_ai_draft_routes(
             generate = app_config.text_generate(
                 resolved, response_format=RUBRIC_DRAFT_SCHEMA
             )
+            identities, own = _roster(workspace, assignment_id)
+            scrub = identities.for_students(
+                own[str(answer.submission_id)]
+                for answer in answers
+                if str(answer.submission_id) in own
+            )
             draft = validate_rubric_draft(
-                generate(build_rubric_draft_prompt(draft_request)), draft_request
+                generate(build_rubric_draft_prompt(draft_request, scrub=scrub)),
+                draft_request,
             )
         except RubricDraftError as exc:
             raise HTTPException(422, str(exc)) from exc
@@ -429,6 +462,7 @@ def add_ai_draft_routes(
         batches: list[_Batch],
     ) -> None:
         run.status, run.done = "drafting", 0
+        identities, own = _roster(workspace, assignment_id)
         run.total = sum(len(batch.groups) for batch in batches)
         for batch in batches:
             question = batch.question
@@ -447,6 +481,8 @@ def add_ai_draft_routes(
                     possible_points=question.possible_points,
                     generate=generate,
                     min_confidence=resolved.min_confidence,
+                    identities=identities,
+                    member_identities=own,
                 )
                 run.errors += result.failed_groups
                 run.low_confidence += result.low_confidence_student_count
@@ -503,7 +539,7 @@ def add_ai_draft_routes(
                 if unread:
                     if reader is None:
                         app_config.ensure_ready(resolved, purpose="vision")
-                        reader = app_config.vision_reader(resolved)
+                        reader = _class_reader(app_config.vision_reader(resolved), workspace, assignment_id)
                     read_answers(run, cancel, resolved, reader, assignment_id, unread)
                     answers = _ungraded(workspace, assignment_id, run.question_id)
                 draft_answers(

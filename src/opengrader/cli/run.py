@@ -19,7 +19,9 @@ from opengrader.core.pipeline import (
     ANSWER_KEY_DETAIL,
     PAGE_ORDER_DETAIL,
     PIPELINE_STAGES,
+    SPLIT_PLAN_DETAIL,
     SPLIT_REVIEW_DETAIL,
+    SPLIT_STARTS_DETAIL,
     LlmOptions,
     PipelineProgress,
     PipelineReport,
@@ -38,7 +40,14 @@ from opengrader.core.pipeline import (
 # The first line of a pause's detail says which question it is; it is for
 # PipelineReport to read, not for a person.
 _PAUSE_TAGS = frozenset(
-    {AI_UNAVAILABLE_DETAIL, ANSWER_KEY_DETAIL, PAGE_ORDER_DETAIL, SPLIT_REVIEW_DETAIL}
+    {
+        AI_UNAVAILABLE_DETAIL,
+        ANSWER_KEY_DETAIL,
+        PAGE_ORDER_DETAIL,
+        SPLIT_PLAN_DETAIL,
+        SPLIT_REVIEW_DETAIL,
+        SPLIT_STARTS_DETAIL,
+    }
 )
 
 EPILOG = """\
@@ -316,6 +325,21 @@ def _print_summary(report: PipelineReport) -> None:
     if report.cloud_confirmation_needed:
         # The pre-flight statement and how to confirm were already printed
         # by _resolve_cloud_confirmation before this summary ran.
+        return
+
+    if report.split_starts_needed:
+        paused = next(o for o in report.stages if o.status is StageStatus.PAUSED)
+        print("\nPaused at the split: can't tell where each paper starts.")
+        for line in paused.detail.splitlines()[1:]:
+            print(f"  {line}")
+        print("Nothing was cut or extracted.")
+        return
+
+    if report.split_plan_refused:
+        blocked = next(o for o in report.stages if o.status is StageStatus.BLOCKED)
+        print("\nStopped at the split: the accepted split plan was not applied.")
+        for line in blocked.detail.splitlines()[1:]:
+            print(f"  {line}")
         return
 
     if report.split_review_needed:

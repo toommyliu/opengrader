@@ -32,6 +32,7 @@ from opengrader.core.grading.solutions import (
     MIN_TRUSTED_TRANSCRIPTION_CONFIDENCE,
     solution_entries_for_submission,
 )
+from opengrader.core.identity_scrub import NO_ROSTER, IdentityScrubber
 from opengrader.core.llm import LLMError
 from opengrader.core.qa_file import load_qa_markdown
 from opengrader.core.question_types import humanize_question_label
@@ -126,6 +127,17 @@ def collect_targets(
     return targets, tally
 
 
+def _eval_scrubber(roots: Sequence[Path], targets: Sequence[EvalTarget]) -> IdentityScrubber:
+    from opengrader.core.grading.identities import folder_scrubber
+    from opengrader.core.identity_scrub import roster_identities
+
+    identities: dict[tuple[str, str], None] = {
+        (t.student_name, t.student_id): None for t in targets
+    }
+    identities.update(dict.fromkeys(roster_identities(*roots)))
+    return IdentityScrubber(identities)
+
+
 def run_models_over_targets(
     targets: Sequence[EvalTarget],
     models: Sequence[str],
@@ -133,6 +145,7 @@ def run_models_over_targets(
     generate_for: Callable[[str], GenerateFn],
     progress: Callable[[str, int, int, EvalTarget], None] | None = None,
     warn: Callable[[str], None] | None = None,
+    identities: IdentityScrubber = NO_ROSTER,
 ) -> list[EvalCase]:
     cases: list[EvalCase] = []
     for model in models:
@@ -141,7 +154,9 @@ def run_models_over_targets(
             if progress is not None:
                 progress(model, index, len(targets), target)
             try:
-                cases.append(evaluate_target(target, model=model, generate=generate_fn))
+                cases.append(evaluate_target(
+                        target, model=model, generate=generate_fn, identities=identities
+                    ))
             except LLMError as exc:
                 if warn is not None:
                     warn(
@@ -715,6 +730,9 @@ def command(
             generate_for=factory,
             progress=progress,
             warn=warn,
+            # The class roster (folders + the targets' own students): the
+            # model never sees a student's or a classmate's name or ID.
+            identities=_eval_scrubber(roots, targets),
         )
     except (LLMError, RuntimeError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

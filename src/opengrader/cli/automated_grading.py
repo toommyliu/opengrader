@@ -39,7 +39,6 @@ EPILOG = """\
 Examples:
   opengrader automated-grading --solutions solutions.md --input student-0001.submission.md
   opengrader automated-grading --solutions solutions.md --input ./student-submissions/
-  opengrader automated-grading --solutions Solutions/solutions.md --input samples/student_responses.md
   opengrader automated-grading --solutions Solutions/final_solutions.md --input ./Solutions/student_submissions/
   opengrader automated-grading --solutions solutions.md --input ./student-submissions/ --llm
   opengrader automated-grading --solutions solutions.md --input ./student-submissions/ --llm --llm-model llama3.1 --llm-min-confidence 0.8
@@ -353,6 +352,14 @@ def command(
     kept = 0
 
     answer_cache = AnswerGradeCache()
+    # The roster (class folder file + the submissions' own names/IDs) whose
+    # names and IDs are scrubbed from every answer sent to a model.
+    if llm_generate is not None:
+        from opengrader.core.grading.identities import folder_scrubber
+
+        identities = folder_scrubber(input_path, submissions=paths)
+    else:
+        from opengrader.core.identity_scrub import NO_ROSTER as identities
 
     from opengrader.core import egress
 
@@ -369,6 +376,7 @@ def command(
                     llm_provider=llm_provider,
                     min_transcription_confidence=llm_min_transcription_confidence,
                     answer_cache=answer_cache,
+                    identities=identities,
                     dry_run=dry_run,
                     question_callback=lambda qid, name=md_file.name: progress.question(
                         name, qid

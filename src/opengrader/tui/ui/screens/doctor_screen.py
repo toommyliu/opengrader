@@ -26,7 +26,9 @@ from opengrader.tui.formatting import (
     format_environment_check,
     format_environment_verdict,
 )
+from opengrader.tui.ui import button_roles
 from opengrader.tui.ui.button_roles import OutlineButtons
+from opengrader.tui.ui.screens.homebrew_setup_screen import HomebrewSetupScreen
 
 
 class DoctorScreen(OutlineButtons, ModalScreen[None]):
@@ -104,9 +106,13 @@ class DoctorScreen(OutlineButtons, ModalScreen[None]):
                 "Checks everything Opengrader needs that Python cannot install "
                 "for itself — the scanner's text recognition, the optional local "
                 "AI, and whether this terminal can show answer crops — and names "
-                "the exact command to fix anything missing. Nothing is changed "
-                "unless you press Install Tesseract, which is offered on a Mac "
-                "when Tesseract is missing and Homebrew is there to install it.",
+                "the exact command to fix anything missing. On a Mac it also "
+                "looks for Homebrew (optional), which lets Opengrader install "
+                "Tesseract for you. Nothing is changed unless you press a "
+                "button: Install Tesseract (offered when Tesseract is missing "
+                "and Homebrew is there) or Set up Homebrew… (offered when "
+                "Homebrew is not, it explains Homebrew and opens Terminal with "
+                "its installer).",
                 id="doctor-hint",
             )
             yield Checkbox(
@@ -132,6 +138,14 @@ class DoctorScreen(OutlineButtons, ModalScreen[None]):
                 )
                 install.display = False
                 yield install
+                setup_brew = Button(
+                    "Set up Homebrew…",
+                    id="doctor-setup-homebrew",
+                    classes=button_roles.OPEN,
+                    compact=True,
+                )
+                setup_brew.display = False
+                yield setup_brew
                 yield Button(
                     "Run checks", variant="primary", id="doctor-run", compact=True
                 )
@@ -177,6 +191,9 @@ class DoctorScreen(OutlineButtons, ModalScreen[None]):
         )
         self._brew = brew if tesseract_missing else None
         self.query_one("#doctor-install-tesseract", Button).display = bool(self._brew)
+        self.query_one("#doctor-setup-homebrew", Button).display = (
+            sys.platform == "darwin" and brew is None
+        )
         log = self.query_one("#doctor-log", RichLog)
         log.clear()
         for check in report.checks:
@@ -190,8 +207,9 @@ class DoctorScreen(OutlineButtons, ModalScreen[None]):
                 elif sys.platform == "darwin":
                     log.write(
                         "   Homebrew, the tool that installs Tesseract, is not on "
-                        f"this Mac. Install it from {HOMEBREW_URL}, then run the "
-                        "checks again and an Install Tesseract button appears here."
+                        "this Mac. Press Set up Homebrew… below (or see "
+                        f"{HOMEBREW_URL}), then Run checks again and an Install "
+                        "Tesseract button appears here."
                     )
         log.write("")
         log.write(format_environment_verdict(report))
@@ -201,6 +219,25 @@ class DoctorScreen(OutlineButtons, ModalScreen[None]):
                 f"{len(report.broken)} problem(s) need fixing — see the result pane.",
                 severity="error",
             )
+
+    @on(Button.Pressed, "#doctor-setup-homebrew")
+    def _on_setup_homebrew(self, event: Button.Pressed) -> None:
+        event.stop()
+        self.app.push_screen(HomebrewSetupScreen(), self._homebrew_setup_closed)
+
+    def _homebrew_setup_closed(self, opened: bool | None) -> None:
+        if not opened or not self.is_attached:
+            return
+        log = self.query_one("#doctor-log", RichLog)
+        log.write("")
+        log.write(
+            "Terminal is open with Homebrew's installer. When it says Homebrew "
+            "is installed, press Run checks.",
+            scroll_end=True,
+        )
+        self.app.notify(
+            "Terminal opened — press Run checks when Homebrew is done."
+        )
 
     @on(Button.Pressed, "#doctor-install-tesseract")
     def _on_install_tesseract(self, event: Button.Pressed) -> None:

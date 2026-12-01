@@ -91,13 +91,27 @@ if [[ -n "$SYNC_SOURCE" ]]; then
   # build unless the checkout brings one of its own (which then replaces it).
   KEEP_WEB_DIST=""
   [[ -f "$SYNC_SOURCE/src/opengrader/web/dist/index.html" ]] || KEEP_WEB_DIST=1
-  run_step "Refreshing application files" \
+  # Developer-only folders at the top of the checkout: never copied, and
+  # removed from installs made before they were left out (rsync --delete
+  # leaves excluded paths alone). Anchored with "/" so that
+  # src/opengrader/web/scripts is kept. Keep in step with install.sh and the
+  # two .ps1 scripts.
+  DEV_ONLY=(tests browser_tests samples videos docs scripts .github .ruff_cache)
+  refresh_app_files() {
+    local excludes=() d
+    for d in "${DEV_ONLY[@]}"; do excludes+=("--exclude=/$d"); done
     rsync -a --delete \
       --exclude '.git' --exclude '.venv' --exclude '__pycache__' \
       --exclude '.pytest_cache' --exclude '.tui_cache' --exclude 'out' \
-      --exclude 'node_modules' \
+      --exclude 'node_modules' "${excludes[@]}" \
       ${KEEP_WEB_DIST:+--exclude=/src/opengrader/web/dist} \
-      "$SYNC_SOURCE/" "$APP_DIR/"
+      "$SYNC_SOURCE/" "$APP_DIR/" || return
+    # Only ever the per-user copy, never a checkout this script runs from.
+    if [[ "$APP_DIR" == "$SCRIPT_DIR/app" ]]; then
+      for d in "${DEV_ONLY[@]}"; do rm -rf "${APP_DIR:?}/$d"; done
+    fi
+  }
+  run_step "Refreshing application files" refresh_app_files
   if [[ -f "$APP_DIR/packaging/bootstrap.sh" ]]; then
     install -m 755 "$APP_DIR/packaging/bootstrap.sh" "$SCRIPT_DIR/.bootstrap.sh.new" &&
       mv -f "$SCRIPT_DIR/.bootstrap.sh.new" "$SCRIPT_DIR/bootstrap.sh"

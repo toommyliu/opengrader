@@ -8,7 +8,7 @@ import shutil
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Sequence
+from typing import TYPE_CHECKING, Mapping, Sequence
 
 from opengrader.core.export.gradebook import discover_submission_paths
 from opengrader.core.handoff.packet import (
@@ -28,6 +28,12 @@ from opengrader.core.submissions.student_file import (
     update_student_submission_markdown,
 )
 
+from opengrader.core.identity_scrub import (
+    _MIN_ID_DIGITS,
+    identity_patterns,
+    scrub_text,
+)
+
 from .common import (
     AGENT_FORMAT,
     AGENT_MARKER_FILENAME,
@@ -37,17 +43,17 @@ from .common import (
     PURPOSE_GRADING,
     PURPOSE_RUBRICS,
     AgentError,
-    _ID_REMOVED,
-    _MIN_ID_DIGITS,
-    _MIN_NAME_PART,
-    _NAME_REMOVED,
     guide_text,
     refuse_workspace,
     self_command,
 )
 from .assistant_settings import write_assistant_settings
-from .crop_check import require_tesseract, scan_crops
-from .tasks import packet_status, write_withheld
+from .crop_check import require_tesseract
+from .tasks import packet_status, write_painted, write_withheld
+
+if TYPE_CHECKING:
+    from .crop_redaction import CropReport
+    from .page_redaction import Identity
 
 @dataclass(frozen=True)
 class AgentPacket:
@@ -60,6 +66,33 @@ class AgentPacket:
     left_out: int = 0
     images_withheld: int = 0
     images_checked: int = 0
+    # Answer images that went in with a name or ID painted out.
+    images_painted: int = 0
+    # Answer images checked on their own, without the page they were cut
+    # from (its scan is not there, or the image was cut again since).
+    images_without_page: int = 0
+
+    def image_summary(self) -> list[str]:
+        """Plain sentences for the teacher on what the image check did."""
+        if not self.images_checked:
+            return []
+        lines = [f"Checked {self.images_checked} answer image(s) for a student's name or ID."]
+        if self.images_painted or self.images_withheld:
+            parts = []
+            if self.images_painted:
+                parts.append(f"{self.images_painted} had a name or ID painted out")
+            if self.images_withheld:
+                parts.append(
+                    f"{self.images_withheld} {'was' if self.images_withheld == 1 else 'were'} held back "
+                    "(grade those answers yourself)"
+                )
+            lines.append("; ".join(parts) + ".")
+        if self.images_without_page:
+            lines.append(
+                f"{self.images_without_page} image(s) could not be matched to their scanned page, so the "
+                "page's Name/ID area was not checked for them, only the image itself."
+            )
+        return lines
 
 
 def default_agent_output_dir(submissions_path: str | Path) -> Path:
@@ -136,6 +169,8 @@ def build_agent_packet(
     check_crops: bool = True,
     purpose: str = PURPOSE_GRADING,
     now: datetime | None = None,
+    roster: Sequence[Identity] | None = None,
+    scans: Mapping[str, Path] | None = None,
 ) -> AgentPacket:
     """`prepare_agent_packet` without the class-folder checks.
 
@@ -143,6 +178,12 @@ def build_agent_packet(
     made from: a class's own, or a workspace's grades written out for the
     occasion (`core/agent/workspace.py`). `fence` is the folder the
     assistant is kept out of — the class folder, or the whole workspace.
+
+    For the answer-image check: `roster` is every student whose name or ID
+    is looked for besides each image's own (default: the roster files of
+    `fence`); the packet's own students are always added. `scans` maps a
+    submission file (relative to `submissions`) to its scan PDF; by default
+    each submission's `source_pdf` is used.
     """
     if purpose not in (PURPOSE_GRADING, PURPOSE_RUBRICS):
         raise AgentError(f"purpose is {PURPOSE_GRADING!r} or {PURPOSE_RUBRICS!r}")
@@ -171,8 +212,10 @@ def build_agent_packet(
             result.packet_path, result.manifest, set(questions), include_graded
         )
         scrubbed = _scrub_packet(result.packet_path, result.key, manifest)
-        checked, withheld = (
-            _withhold_identifying_crops(result.packet_path, result.key) if check_crops else (0, 0)
+        report = (
+            _redact_crops(result.packet_path, result.key, submissions, fence, roster, scans)
+            if check_crops
+            else None
         )
         _write_instructions(
             result.packet_path, qa_path.name, manifest, run_as or self_command(), purpose
@@ -197,8 +240,10 @@ def build_agent_packet(
         scrubbed=scrubbed,
         unknown_version=len(status.unknown_version),
         left_out=left_out,
-        images_withheld=withheld,
-        images_checked=checked,
+        images_withheld=report.withheld if report else 0,
+        images_checked=report.checked if report else 0,
+        images_painted=report.painted if report else 0,
+        images_without_page=report.without_page if report else 0,
     )
 
 
@@ -247,57 +292,66 @@ def _minimise(
     return trimmed, left_out
 
 
-def _withhold_identifying_crops(packet: Path, key: HandoffKey) -> tuple[int, int]:
+def _redact_crops(
+    packet: Path,
+    key: HandoffKey,
+    submissions: Path,
+    fence: Path,
+    roster: Sequence[Identity] | None,
+    scans: Mapping[str, Path] | None,
+) -> CropReport:
+    """Paint names and IDs out of the packet's copies of the answer images
+    (`crop_redaction`); remove the copies that cannot be cleared."""
+    from opengrader.core.pages.regions import _source_pdf
+
+    from .crop_redaction import CropJob, redact_crops
+    from .page_redaction import class_identities
+
     members = key.by_alias()
-    crops: list[tuple[Path, str, str, str, str]] = []
+    jobs: list[CropJob] = []
     for path in discover_submission_paths(packet / PACKET_SUBMISSIONS_DIRNAME):
         document = load_student_submission_markdown(path)
         member = members.get(document.student_id)
         if member is None:
             continue
+        # The class's own file says where the scan is and where each answer
+        # was cut; the packet's copy has its file references blanked.
+        original = submissions / member.source_relative_path
+        try:
+            source = load_student_submission_markdown(original)
+            segments = {q.question_id: q.source_segments for q in source.questions}
+        except (OSError, ValueError):
+            source, segments = None, {}
+        scan: Path | None = None
+        if scans is not None:
+            scan = scans.get(member.source_relative_path)
+        elif source is not None and source.source_pdf:
+            scan = _source_pdf(original, source.source_pdf)
+        if scan is not None and not scan.is_file():
+            scan = None
         for question in document.questions:
             image = Path(question.response_image_path or "")
             if question.response_image_path and image.is_file():
-                crops.append((image, member.alias, question.question_id, member.student_name, member.student_id))
-    findings = scan_crops(crops)
-    withheld: dict[str, str] = {}
-    for finding in findings:
-        finding.image.unlink(missing_ok=True)
-        withheld[f"{finding.alias}/{finding.question_id}"] = finding.what
-    write_withheld(packet, withheld)
-    return len(crops), len(findings)
-
-
-def _identity_patterns(name: str, student_id: str) -> list[tuple[re.Pattern[str], str]]:
-    patterns: list[tuple[re.Pattern[str], str]] = []
-    name = " ".join(name.split())
-    if name:
-        parts = name.split(" ")
-        whole = [name]
-        if len(parts) > 1:
-            whole.append(f"{parts[-1]}, {' '.join(parts[:-1])}")
-        for text in whole:
-            patterns.append(
-                (re.compile(rf"(?<!\w){re.escape(text)}(?!\w)", re.IGNORECASE), _NAME_REMOVED)
-            )
-        for part in parts:
-            if len(part) >= _MIN_NAME_PART:
-                # Case-sensitive: "Will" the name, not "will" the word.
-                patterns.append(
-                    (re.compile(rf"(?<!\w){re.escape(part)}(?!\w)"), _NAME_REMOVED)
+                jobs.append(
+                    CropJob(
+                        image=image,
+                        key=f"{member.alias}/{question.question_id}",
+                        own=(member.student_name, member.student_id),
+                        segments=tuple(segments.get(question.question_id, ()) or question.source_segments),
+                        scan=scan,
+                    )
                 )
-    student_id = student_id.strip()
-    if len(student_id) >= _MIN_ID_DIGITS:
-        patterns.append(
-            (re.compile(rf"(?<![0-9A-Za-z]){re.escape(student_id)}(?![0-9A-Za-z])", re.IGNORECASE), _ID_REMOVED)
-        )
-    return patterns
+    classmates = list(class_identities(fence) if roster is None else roster)
+    classmates += [(m.student_name, m.student_id) for m in key.members]
+    report = redact_crops(jobs, classmates=classmates)
+    write_withheld(packet, {o.key: o.withheld for o in report.outcomes if o.withheld})
+    write_painted(packet, {o.key: (o.painted, o.layers) for o in report.outcomes if o.painted and not o.withheld})
+    return report
 
 
-def _scrub(text: str, patterns: Sequence[tuple[re.Pattern[str], str]]) -> str:
-    for pattern, replacement in patterns:
-        text = pattern.sub(replacement, text)
-    return text
+# One scrub for the packet and for model prompts: see core/identity_scrub.py.
+_identity_patterns = identity_patterns
+_scrub = scrub_text
 
 
 def _scrub_packet(packet: Path, key: HandoffKey, manifest: PacketManifest) -> int:

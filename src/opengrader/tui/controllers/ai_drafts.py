@@ -47,6 +47,7 @@ from opengrader.tui.state import PAGE_GRADE, GradingLogEntry
 
 if TYPE_CHECKING:  # pragma: no cover
     from opengrader.core.app_config import ResolvedAI
+    from opengrader.core.identity_scrub import IdentityScrubber
 
 # The grade-screen key that runs "AI draft grades" (see input_controller).
 AI_DRAFT_GRADES_KEY = "Y"
@@ -220,6 +221,31 @@ class AIDraftMixin:
         except Exception:  # noqa: BLE001 - the app is shutting down
             pass
 
+    def _ai_identities(self) -> "tuple[IdentityScrubber, dict[str, tuple[str, str]]]":
+        """The roster and who is who, for scrubbing names and IDs out of prompts.
+
+        The class's students (the same list the grading page walks) are the
+        roster; each student item id maps to that student's own (name, id).
+        A student with no ID shows an `s<number>` stand-in, which is harmless
+        to scrub.
+        """
+        from opengrader.core.identity_scrub import IdentityScrubber
+
+        def own(student: Any) -> tuple[str, str]:
+            # Two students with one name are listed as "Name (ID)"
+            # (`list_students`); the name to scrub is the name alone.
+            label = student.label
+            suffix = f" ({student.display_id})"
+            if student.display_id and label.endswith(suffix):
+                label = label[: -len(suffix)]
+            return (label, student.display_id)
+
+        by_item = {
+            student.item_id: own(student)
+            for student in self._state.student_items  # type: ignore[attr-defined]
+        }
+        return IdentityScrubber(by_item.values()), by_item
+
     def _ai_generate(self, resolved: "ResolvedAI", schema: dict) -> Any:
         """Check readiness, then build the generate callable (worker thread)."""
         app_config.ensure_ready(resolved, purpose="text")
@@ -287,6 +313,15 @@ class AIDraftMixin:
             editor_status(problem)
             return
 
+        identities, by_item = self._ai_identities()
+        # Many students' answers go in one call, and any of the answer
+        # authors may have signed or named themselves.
+        rubric_scrub = identities.for_students(
+            by_item[member]
+            for group in groups
+            for member in group.member_ids
+            if member in by_item
+        )
         request = RubricDraftRequest(
             question_id=question_id,
             prompt=question.prompt or "",
@@ -323,7 +358,9 @@ class AIDraftMixin:
 
                     with egress.recording(folder) if folder else nullcontext():
                         generate = self._ai_generate(resolved, RUBRIC_DRAFT_SCHEMA)
-                        draft = draft_rubric(request, generate=generate)
+                        draft = draft_rubric(
+                            request, generate=generate, scrub=rubric_scrub
+                        )
                 except Exception as exc:  # noqa: BLE001 - reported in the status line
                     error = self._ai_error_message(exc, resolved)
                 self._ai_from_thread(
@@ -564,6 +601,7 @@ class AIDraftMixin:
             )
             return
 
+        identities, by_item = self._ai_identities()
         calls = len(to_send)
         students = len(eligible)
         busy_label = f"draft grades for {label}"
@@ -610,6 +648,8 @@ class AIDraftMixin:
                             min_confidence=min_confidence,
                             eligible_member_ids=frozenset(eligible),
                             on_progress=progress,
+                            identities=identities,
+                            member_identities=by_item,
                         )
                 except Exception as exc:  # noqa: BLE001 - reported in the status line
                     error = self._ai_error_message(exc, resolved)

@@ -29,6 +29,16 @@ from .common import (
     self_command,
 )
 from .answer_key import KeyWorkspace, check_key_file, prepare_key_workspace, use_key
+from .layout import (
+    LayoutFolder,
+    LayoutFolderInfo,
+    check_proposal,
+    delete_layout_folder,
+    layout_folders,
+    prepare_layout_folder,
+    review_layout,
+    use_layout,
+)
 from .mcp import client_config, client_instructions, serve
 from .packet import (
     AgentPacket,
@@ -62,6 +72,14 @@ __all__ = [
     "AgentPacket",
     "AgentTask",
     "KeyWorkspace",
+    "LayoutFolder",
+    "LayoutFolderInfo",
+    "check_proposal",
+    "delete_layout_folder",
+    "layout_folders",
+    "prepare_layout_folder",
+    "review_layout",
+    "use_layout",
     "Suggestion",
     "accept_suggestion",
     "check_key_file",

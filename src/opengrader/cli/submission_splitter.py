@@ -22,6 +22,7 @@ from opengrader.core.submissions import (
     write_extra_pages_map,
 )
 from opengrader.core import app_config
+from opengrader.core.submissions.splitter import ranges_at_starts
 
 if TYPE_CHECKING:  # pragma: no cover
     from opengrader.core.ocr.vision_reader import VisionReader
@@ -40,6 +41,7 @@ Examples:
   opengrader submission-splitter --input scans/all-submissions.pdf --output split/ --split every-n --pages-per-submission 6 --start-page 3
   opengrader submission-splitter --input scans/all-submissions.pdf --output split/ --reorder
   opengrader submission-splitter --input scans/all-submissions.pdf --output split/ --pages-per-submission 6 --dry-run
+  opengrader submission-splitter --input scans/all-submissions.pdf --output split/ --split-plan class/.opengrader/split-plan.json
 """
 
 
@@ -47,8 +49,91 @@ _NO_STARTS_FOUND = (
     "Can't tell where each student's paper starts: {reason}. Give the number of pages "
     "in each paper and the scan is cut every that many pages (in the app: choose "
     "'Every N pages' and fill in Pages per submission; on the command line: "
-    "--pages-per-submission N)."
+    "--pages-per-submission N), or say where each paper starts with --split-plan FILE."
 )
+
+
+class StartsUnclear(SystemExit):
+    """Page matching can't show where each paper starts and no page count
+    was given. A SystemExit, so a person running the splitter sees the
+    message and the usual exit status; the pipeline catches this class to
+    pause and offer the ways on instead of reporting a failure."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(_NO_STARTS_FOUND.format(reason=reason))
+        self.reason = reason
+
+
+def _remove_stale_splits(output: Path, written: Sequence[Path], emit: Callable[[str], None]) -> None:
+    """Delete split PDFs an earlier split left that this one did not write.
+
+    A re-cut can make fewer papers (30 before, 29 now): the old 30th file
+    would otherwise be read as a student. Only files this splitter wrote are
+    removed, told apart by two marks it always leaves: the name is
+    `<prefix>-<number>.pdf` with this split's prefix, and a scan-warnings
+    note sits beside it in scan-notes/. A PDF someone put here by hand, or
+    one named some other way, is never touched.
+    """
+    import re
+
+    from opengrader.core.pages.split import SIDECAR_SUFFIX
+    from opengrader.core.submissions.extra_pages import read_extra_pages_map
+    from opengrader.core.submissions.scan_notes import SCAN_WARNINGS_SUFFIX, read_note_path, remove_note
+
+    if not written:
+        return
+    prefixes = {pdf.stem.rsplit("-", 1)[0] for pdf in written}
+    pattern = re.compile("^(?:" + "|".join(re.escape(prefix) for prefix in prefixes) + r")-\d+$")
+    keep = {pdf.name for pdf in written}
+    stale = [
+        pdf for pdf in sorted(output.glob("*.pdf"))
+        if pdf.name not in keep
+        and pattern.match(pdf.stem)
+        and read_note_path(pdf, SCAN_WARNINGS_SUFFIX).exists()
+    ]
+    for pdf in stale:
+        pdf.unlink()
+        remove_note(pdf, SCAN_WARNINGS_SUFFIX)
+        remove_note(pdf, SIDECAR_SUFFIX)
+    if stale:
+        extra = read_extra_pages_map(output)
+        gone = {pdf.stem for pdf in stale}
+        if gone & extra.keys():
+            write_extra_pages_map(output, {stem: pages for stem, pages in extra.items() if stem not in gone})
+        emit(f"Removed {len(stale)} split PDF(s) an earlier split left behind: "
+             + ", ".join(pdf.name for pdf in stale))
+
+
+def _forget_order_review(output: Path) -> None:
+    """A fresh cut every PDF: page-order findings about the old files name
+    pages that may now belong to someone else, so they are dropped."""
+    from opengrader.core.pages.order_review import review_path, write_order_review
+
+    if review_path(output).exists():
+        write_order_review(output, [])
+
+
+def _load_split_plan(path: str, input_pdf: Path, total_pages: int):
+    """The plan at `path`, checked against the PDF about to be cut; exits 2
+    with the reason when it can't be used on this scan."""
+    from opengrader.core.pages.split_plan import load_plan_file, scan_digest, validate_starts
+
+    try:
+        plan = load_plan_file(path)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(2)
+    if scan_digest(input_pdf) != plan.scan_sha256:
+        print(f"Error: this split plan was made for {plan.scan_name or 'another scan'}, and "
+              f"{input_pdf.name} is not that file (it was replaced or scanned again). Mark where "
+              "the papers start again.", file=sys.stderr)
+        sys.exit(2)
+    errors = validate_starts(plan.starts, total_pages)
+    if errors:
+        print("Error: this split plan can't be used on " f"{input_pdf.name}: " + " ".join(errors),
+              file=sys.stderr)
+        sys.exit(2)
+    return plan
 
 
 def _verified_vision_reader(
@@ -252,7 +337,7 @@ def _split_by_page_catalog(
     unclear = unclear_starts(catalog)
     if unclear:
         if not pages_per_submission:
-            sys.exit(_NO_STARTS_FOUND.format(reason=unclear))
+            raise StartsUnclear(unclear)
         note = (f"Can't tell where each paper starts ({unclear}), so the scan is cut "
                 f"every {pages_per_submission} pages instead.")
         emit(note)
@@ -290,11 +375,14 @@ def _split_by_page_catalog(
 
     output.mkdir(parents=True, exist_ok=True)
     extra_pages: dict[str, tuple[int, ...]] = {}
+    written = []
     for submission in planned:
         pdf = write_split_pdf(submission, output / f"{submission.name}.pdf")
         write_scan_warnings(pdf, tuple(submission.warnings))
         write_sidecar(pdf, submission, catalog)
         extra_pages[pdf.stem] = tuple(i for i, m in enumerate(submission.pages, start=1) if m.group is None)
+        written.append(pdf)
+    _remove_stale_splits(output, written, emit)
     if extra_work_pages:
         write_extra_pages_map(output, extra_pages)
     flagged = sum(1 for submission in planned if submission.warnings)
@@ -429,6 +517,19 @@ def _report_scan_order(planned, emit: Callable[[str], None], *, shared_note: str
     ),
 )
 @click.option(
+    "--split-plan",
+    "split_plan",
+    metavar="FILE",
+    help=(
+        "Cut the PDF where this split plan (a split-plan.json, e.g. one your AI "
+        "assistant proposed and you accepted) says each paper starts. Refused "
+        "when the plan was made for a different file. The scan is checked, "
+        "turned upright and the split reviewed exactly as with every-n; "
+        "--pages-per-submission (or the blank template) is then only the "
+        "length checked against."
+    ),
+)
+@click.option(
     "--pages-per-submission",
     type=int,
     help=("Pages per student submission. With --split every-n, where the PDF is cut. "
@@ -526,12 +627,21 @@ def command(
     reorder_only: tuple[str, ...],
     extra_work_pages: bool,
     blank_template: str | None,
+    split_plan: str | None = None,
 ) -> None:
     """Split one scanned PDF that contains many student submissions into
     individual per-student PDF files.
     """
     emit = status_callback or print
 
+    if split_plan and (split_method or start_page != 1 or end_page is not None):
+        raise click.UsageError(
+            "--split-plan says where every paper starts; leave out --split, --start-page and --end-page."
+        )
+    if split_plan and reorder_only:
+        raise click.UsageError(
+            "--reorder-only needs pages matched to each other; use --reorder with --split-plan."
+        )
     every_n = split_method == "every-n"
     if every_n and not pages_per_submission and not blank_template:
         raise click.UsageError(
@@ -573,9 +683,17 @@ def command(
         pages_per_submission = template_pages
         emit(f"Cutting every {pages_per_submission} pages, the length of the blank template.")
 
-    find_starts = split_method == "find-starts" or (
+    plan = _load_split_plan(split_plan, input_pdf, total_pages) if split_plan else None
+    if plan is not None:
+        # Like every-n, a plan reads nothing to find where a student starts:
+        # it takes the same checked, upright, reviewed cut below.
+        every_n = True
+        pages_per_submission = pages_per_submission or template_pages
+        emit(f"Cutting where the split plan says each paper starts ({len(plan.starts)} paper(s)).")
+
+    find_starts = plan is None and (split_method == "find-starts" or (
         not every_n and (pages_per_submission is None or _is_scan(input_pdf))
-    )
+    ))
     if find_starts:
         expected_length = pages_per_submission or template_pages
         split = _split_by_page_catalog(
@@ -599,7 +717,9 @@ def command(
         # The scan can't show where papers start: cut every N pages instead.
         every_n = True
         pages_per_submission = expected_length
-    assert pages_per_submission is not None
+    # Only a plan cuts without knowing a paper's length; then nothing is flagged
+    # for length until the split review compares papers with each other.
+    assert pages_per_submission is not None or plan is not None
 
     # Cutting every N pages reads nothing to find where a student starts, so
     # the scan is checked first: pages turned upright, and the order put right
@@ -622,7 +742,7 @@ def command(
     # --extra-work-pages alone does not sort: with no template to say which pages are
     # extra, sorting only pushes pages whose number went unread to the end.
     uses_ordering_pass = reorder or auto_reorder or (
-        template is not None and split_method != "every-n"
+        template is not None and split_method != "every-n" and plan is None
     )
     resolved = resolved_ai()
     # No cloud pre-flight here: every vision call the splitter makes (page-number
@@ -637,14 +757,24 @@ def command(
         else None
     )
 
-    ranges = plan_submission_ranges(
-        total_pages=total_pages,
-        pages_per_submission=pages_per_submission,
-        start_page=start_page,
-        end_page=end_page,
-        filename_prefix=filename_prefix,
-        zero_pad_width=zero_pad_width,
-    )
+    if plan is not None:
+        ranges = ranges_at_starts(
+            plan.starts,
+            last_page=total_pages,
+            expected_pages=pages_per_submission,
+            filename_prefix=filename_prefix,
+            zero_pad_width=zero_pad_width,
+        )
+    else:
+        assert pages_per_submission is not None
+        ranges = plan_submission_ranges(
+            total_pages=total_pages,
+            pages_per_submission=pages_per_submission,
+            start_page=start_page,
+            end_page=end_page,
+            filename_prefix=filename_prefix,
+            zero_pad_width=zero_pad_width,
+        )
     range_warnings = [f"{group.name}: {warning}" for group in ranges for warning in group.warnings]
 
     emit(f"Input: {input_pdf} ({total_pages} pages)")
@@ -664,6 +794,8 @@ def command(
         ranges=ranges,
     )
     emit(f"Wrote {len(created)} split PDFs to: {Path(output)}")
+    _remove_stale_splits(Path(output), created, emit)
+    _forget_order_review(Path(output))
 
     if uses_ordering_pass:
         emit("Checking page order and reordering if necessary...")

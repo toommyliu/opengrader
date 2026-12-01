@@ -419,12 +419,9 @@ class AssistantScreen(OutlineButtons, ModalScreen[None]):
         intro = ["Made a new copy. Names, IDs, scans and name/ID crops were left out."]
         if packet.left_out:
             intro.append(f"{packet.left_out} answer(s) it does not need stayed here.")
-        intro.append(f"Checked {packet.images_checked} answer image(s) for the student's name or ID.")
-        if packet.images_withheld:
-            intro.append(
-                f"{packet.images_withheld} image(s) may show one, or could not be read, and stayed "
-                "here: grade those answers yourself."
-            )
+        # The packet's own wording (painted / held back / page not checked), so
+        # the app and `opengrader agent prepare` say the same thing.
+        intro.extend(packet.image_summary())
         if packet.scrubbed:
             intro.append(f"A name or ID was removed from {packet.scrubbed} answer(s) or comment(s).")
         if packet.unknown_version:

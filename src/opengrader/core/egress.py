@@ -3,6 +3,9 @@
 `.opengrader/cloud-egress.jsonl` records **what kind of thing was sent, how
 many, to which host, and when — never content**. One JSON object per line,
 append-only, the same rules as the ledgers in `core/submissions/manifest.py`.
+An answer image's line also says whether it was painted first (see
+`REDACTIONS`); one that was withheld from the cloud is logged as
+`kept-local`, which records a decision, not a send.
 
 Which folder a call belongs to is process state, carried in an environment
 variable so that a `spawn`ed extraction worker inherits it without anything
@@ -18,7 +21,7 @@ from __future__ import annotations
 import json
 import os
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterator
 
@@ -28,6 +31,7 @@ __all__ = [
     "EGRESS_FILENAME",
     "ENV_VAR",
     "CATEGORIES",
+    "REDACTIONS",
     "activate",
     "deactivate",
     "recording",
@@ -56,6 +60,17 @@ CATEGORIES = frozenset(
         "connection-test",  # a fixed prompt with no student data
     }
 )
+
+# What was done to an answer image before it could be sent (the optional
+# "redaction" field; lines written before it existed simply lack it):
+# "painted" — names/IDs/labels/QR codes were painted out of the copy sent;
+# "clean" — the crop was checked and nothing was found to paint;
+# "kept-local" — it could not be cleared, so it was NOT sent to the cloud
+# host (read by the local reader named in the line's host, or by none). A
+# kept-local line is not a send: `summarize` leaves it out of the call
+# counts and counts it in `kept_local` instead.
+REDACTIONS = frozenset({"painted", "clean", "kept-local"})
+KEPT_LOCAL = "kept-local"
 
 
 def activate(folder: str | Path) -> None:
@@ -122,8 +137,10 @@ def record(
     count: int = 1,
     input_tokens: int | None = None,
     output_tokens: int | None = None,
+    redaction: str | None = None,
 ) -> None:
-    """Append one line. Never raises."""
+    """Append one line. Never raises. `redaction` is one of REDACTIONS or
+    None (left out of the line); any other value is written as "other"."""
     try:
         entry: dict[str, object] = {
             "at": utc_timestamp(),
@@ -136,6 +153,8 @@ def record(
             entry["input_tokens"] = int(input_tokens)
         if output_tokens is not None:
             entry["output_tokens"] = int(output_tokens)
+        if redaction is not None:
+            entry["redaction"] = redaction if redaction in REDACTIONS else "other"
         path = active_log_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as handle:
@@ -180,6 +199,13 @@ class EgressSummary:
     calls_with_tokens: int
     first_at: str | None
     last_at: str | None
+    # Answer images withheld from the cloud (`redaction: "kept-local"`):
+    # not sends, so not in the counts above.
+    kept_local: int = 0
+    # Sends by what was done to the image first ("painted", "clean"); lines
+    # without a "redaction" field (older lines, other categories) are not
+    # counted here.
+    calls_by_redaction: dict[str, int] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         """Convert to dictionary for JSON output."""
@@ -192,6 +218,8 @@ class EgressSummary:
             "calls_with_tokens": self.calls_with_tokens,
             "first_at": self.first_at,
             "last_at": self.last_at,
+            "kept_local": self.kept_local,
+            "calls_by_redaction": self.calls_by_redaction,
         }
 
 
@@ -213,6 +241,11 @@ def summarize(
     if since is not None:
         entries = [e for e in entries if isinstance(e.get("at"), str) and e["at"] >= since]
 
+    # A kept-local line records that an image was NOT sent: counted apart.
+    kept_local = sum(1 for e in entries if e.get("redaction") == KEPT_LOCAL)
+    entries = [e for e in entries if e.get("redaction") != KEPT_LOCAL]
+    calls_by_redaction: dict[str, int] = {}
+
     calls_by_category: dict[str, int] = {}
     calls_by_host: dict[str, int] = {}
     total_input_tokens = 0
@@ -233,6 +266,10 @@ def summarize(
         category = entry.get("category", "other")
         if isinstance(category, str):
             calls_by_category[category] = calls_by_category.get(category, 0) + 1
+
+        redaction = entry.get("redaction")
+        if isinstance(redaction, str):
+            calls_by_redaction[redaction] = calls_by_redaction.get(redaction, 0) + 1
 
         # Count by host
         host = entry.get("host", "")
@@ -258,6 +295,8 @@ def summarize(
         calls_with_tokens=calls_with_tokens,
         first_at=first_at,
         last_at=last_at,
+        kept_local=kept_local,
+        calls_by_redaction=calls_by_redaction,
     )
 
 

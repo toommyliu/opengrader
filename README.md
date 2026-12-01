@@ -1,8 +1,26 @@
 # Opengrader
 
-[![PyPI](https://img.shields.io/pypi/v/opengrader.svg)](https://pypi.org/project/opengrader/) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![PyPI](https://img.shields.io/pypi/v/opengrader.svg)](https://pypi.org/project/opengrader/) [![License](https://img.shields.io/github/license/toommyliu/opengrader)](https://github.com/toommyliu/opengrader/blob/main/LICENSE)
 
 Grade paper assignments on your own computer. Print an assignment, scan the stack, and grade it question by question. Student work never leaves the machine unless you send it to an AI yourself.
+
+## Quick Links
+
+- [Install guide](packaging/README.md)
+- [Install video](#install-video)
+- [Demo video](#demo)
+- [Running the Prototype](#running-the-prototype)
+- [Answer key format](src/opengrader/guides/qa-format.md)
+- [Working with your AI assistant](docs/ai-assistant.md)
+- [Manual steps](docs/manual-steps.md)
+- [Shared machine](docs/shared-machine.md)
+- [Terminal images](docs/terminal-images.md)
+- [Troubleshooting](packaging/README.md#troubleshooting)
+- [From a clean Mac](#from-a-clean-mac)
+- [System Architecture](#system-architecture)
+- [Testing](#testing)
+- [Contributing](CONTRIBUTING.md)
+- [What's Next](#whats-next)
 
 ## Team
 
@@ -27,8 +45,8 @@ Grading paper by hand is slow, and Gradescope and similar tools are paid cloud s
 | --- | --- |
 | 1. Answer key | Write a `qa.md` key ([format](src/opengrader/guides/qa-format.md)), or draft one from a Word, text, or PDF key with `opengrader create-answer-key`. |
 | 2. Assignment | Generate printable PDFs with answer boxes, multiple versions, QR codes, and bubble sheets. |
-| 3. Scan intake | Catch rotated, blank, or missing pages, split the stack into one PDF per student, and import phone photos. |
-| 4. Reading | Crop every answer and read each student's name and ID with Tesseract and PP-OCR. A local vision model can read handwriting. |
+| 3. Scan intake | Catch rotated, blank, or missing pages, split the stack into one PDF per student, and import phone photos. Drop a Canvas "Download Submissions" zip (or the folder it unzips to) into the class folder: each student's uploads become one PDF, named by Canvas, so a paper is matched to its student even when nothing on it can be read. |
+| 4. Reading | Crop every answer and read each student's name and ID with Tesseract and PP-OCR. A local vision model can read handwriting. Pages a student wrote from scratch are cut at the numbers written beside the answers (`1.`, `2)`, `Q3`, `#4`); a question whose number is not found is flagged and can be placed by hand (`opengrader answer-cuts`, or by drawing a box in the browser). |
 | 5. Grading | Grade by question in the terminal app or web app with rubrics, comments, undo, and anonymous grading. |
 | 6. Auto-grading | Score multiple choice, true/false, and numeric answers. An AI can suggest grades for written answers, and a human confirms each one. |
 | 7. Hand back | Write grades onto each student's PDF, export a CSV gradebook, or push scores to Canvas. |
@@ -115,6 +133,14 @@ Any recent laptop can grade. Local AI wants 16 GB of RAM.
 
 Details and uninstall steps are in [packaging/README.md](packaging/README.md).
 
+#### Install video
+
+Install video (2 min, narrated): download the ZIP, run the installer, let macOS open it, and check the computer on first launch.
+
+https://github.com/user-attachments/assets/3528843d-69ae-4169-97c7-8476ddeaeff0
+
+If the player doesn't load, [download the MP4](videos/opengrader-install-narrated.mp4) ([captions](videos/opengrader-install-narrated.srt)).
+
 ### From a clean Mac
 
 1. Install [Homebrew](https://brew.sh/), then the system tools:
@@ -124,7 +150,7 @@ Details and uninstall steps are in [packaging/README.md](packaging/README.md).
    ```
 2. Clone the repository:
    ```bash
-   git clone https://github.com/SJSU-CMPE-195/group-project-group-14.git opengrader
+   git clone https://github.com/toommyliu/opengrader.git opengrader
    cd opengrader
    ```
 3. Install the Python packages:

@@ -165,6 +165,20 @@ COMMANDS: tuple[Subcommand, ...] = (
         folder_tool=True,
     ),
     Subcommand(
+        name="canvas-import",
+        target="opengrader.cli.canvas_import:command",
+        summary="turn a Canvas \"Download Submissions\" zip into per-student PDFs",
+        section=SECTION_INTAKE,
+        folder_tool=True,
+    ),
+    Subcommand(
+        name="answer-cuts",
+        target="opengrader.cli.answer_cuts:command",
+        summary="see and move where each answer is cut from a student's own pages",
+        section=SECTION_INTAKE,
+        folder_tool=True,
+    ),
+    Subcommand(
         name="submission-extractor",
         target="opengrader.cli.submission_extractor:command",
         summary="read each student PDF into a .submission.md plus answer crops",

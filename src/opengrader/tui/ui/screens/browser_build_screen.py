@@ -9,6 +9,8 @@ anyway" is a real choice a stale build offers that a missing one doesn't.
 
 from __future__ import annotations
 
+import sys
+
 from typing import Literal
 
 from textual import on
@@ -141,6 +143,14 @@ class BrowserBuildScreen(OutlineButtons, ModalScreen[BrowserBuildChoice]):
                     "in browser again.",
                     classes="bb-muted",
                 )
+                if sys.platform == "darwin":
+                    yield Static(
+                        "Homebrew can install it for you. To set Homebrew up, "
+                        "press Set up Homebrew… on Tools → Browser app or in "
+                        "Check this computer.",
+                        id="bb-homebrew-hint",
+                        classes="bb-muted",
+                    )
             with Horizontal(id="bb-buttons"):
                 if self._stale:
                     yield Button(

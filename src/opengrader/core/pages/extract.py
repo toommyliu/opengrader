@@ -40,6 +40,12 @@ class CatalogCrops:
     written_width: dict[str, float] = field(default_factory=dict)
     questions: list = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # Pages that are a printed assignment (`is_printed_page`). None of them:
+    # the student wrote their own pages, and the caller reads them as such.
+    printed_pages: int = 0
+    # Pages Opengrader printed (its "3. (10 points)" labels): never read as
+    # a paper written from scratch.
+    opengrader_pages: int = 0
 
 
 def crop_submission(
@@ -54,6 +60,10 @@ def crop_submission(
 
     pages = _align_pages(pdf_path, catalog, dpi)
     result = CatalogCrops()
+    result.printed_pages = sum(1 for page in pages if page.group is not None and is_printed_page(page.group))
+    result.opengrader_pages = sum(
+        1 for page in pages if page.group is not None and is_opengrader_page(page.group)
+    )
     for page in pages:
         if page.group is None:
             result.warnings.append(f"Page {page.number} did not match any printed page; it has no crops.")
@@ -127,6 +137,20 @@ def crop_submission(
 
         write_layout_debug(pages, next_layouts, submission_dir / "layout_debug")
     return result
+
+
+def is_opengrader_page(group: PageGroup) -> bool:
+    """A page Opengrader printed: its own "3. (10 points)" labels. Labels the
+    answer key found carry the key's points too, so they do not count."""
+    layout = group.layout
+    return not layout.guided and any(label.points is not None for label in layout.labels)
+
+
+def is_printed_page(group: PageGroup) -> bool:
+    """A page of a printed assignment: Opengrader's own labels, or question
+    labels confirmed on other students' copies of it. Numbers a student
+    wrote are never on anyone else's copy."""
+    return is_opengrader_page(group) or (group.copies_read > 1 and bool(group.layout.labels))
 
 
 def _continued_by(page: AlignedPage, by_number: dict[int | None, AlignedPage]) -> AlignedPage | None:

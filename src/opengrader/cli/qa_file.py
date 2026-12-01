@@ -23,11 +23,9 @@ from opengrader.core.roster import load_roster_students
 EPILOG = """\
 \b
 Examples:
-  opengrader qa-file validate --qa-file samples/cmpe195a-quiz1/qa.md
-  opengrader qa-file validate --qa-file samples/cmpe195a-quiz2-multiple-choice/qa.md
-  opengrader qa-file generate-template --qa-file samples/cmpe195a-quiz1/qa.md --output-pdf out/template-single.pdf
-  opengrader qa-file generate-template --qa-file samples/cmpe195a-quiz2-multiple-choice/qa.md --output-pdf out/template-mc.pdf
-  opengrader qa-file generate-template --qa-file samples/cs146-quiz1/qa.md --output-pdf out/template-multi.pdf --all-versions
+  opengrader qa-file validate --qa-file qa.md
+  opengrader qa-file generate-template --qa-file qa.md --output-pdf out/template.pdf
+  opengrader qa-file generate-template --qa-file qa.md --output-pdf out/template-multi.pdf --all-versions
 """
 
 

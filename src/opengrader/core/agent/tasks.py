@@ -54,9 +54,21 @@ class AgentTask:
     points: float | None
     rubric_labels: tuple[str, ...]
     comment: str
-    # "name" / "student id" when the answer image was held back because
-    # Tesseract found that in it (`crop_check`); the teacher grades it.
+    # "name" / "student id" (or "name or ID field", "QR code", "unreadable
+    # image") when the answer image was held back because it could still
+    # show that after painting (`crop_redaction`); the teacher grades it.
     image_withheld: str = ""
+    # How many areas of the image were painted black to hide a name or ID
+    # (0: the image is as the student wrote it), and which kinds.
+    image_painted: int = 0
+    image_painted_layers: tuple[str, ...] = ()
+
+    @property
+    def image_check(self) -> str:
+        """"withheld", "painted", or "kept" (as written, or not checked)."""
+        if self.image_withheld:
+            return "withheld"
+        return "painted" if self.image_painted else "kept"
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -89,6 +101,13 @@ class AgentTask:
                 if self.image_withheld
                 else ""
             ),
+            "image_check": self.image_check,
+            "image_painted": (
+                f"{self.image_painted} black box(es) on the image hide a name or ID: grade "
+                "what is visible, and tell the teacher if a box seems to cover part of the answer"
+                if self.image_painted and not self.image_withheld
+                else ""
+            ),
             "status": self.status,
             "points": self.points,
             "chosen": list(self.rubric_labels),
@@ -114,6 +133,40 @@ def write_withheld(packet: Path, withheld: Mapping[str, str]) -> None:
     )
 
 
+PAINTED_FILENAME = "painted-images.json"
+
+
+def write_painted(packet: Path, painted: Mapping[str, tuple[int, Sequence[str]]]) -> None:
+    """Which images had a name or ID painted out: task id → count and kinds."""
+    (packet / ".opengrader" / PAINTED_FILENAME).write_text(
+        json.dumps(
+            {key: {"painted": count, "layers": list(layers)} for key, (count, layers) in painted.items()},
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+
+def read_painted(packet: Path) -> dict[str, tuple[int, tuple[str, ...]]]:
+    try:
+        data = json.loads((packet / ".opengrader" / PAINTED_FILENAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    painted: dict[str, tuple[int, tuple[str, ...]]] = {}
+    for key, value in data.items():
+        if isinstance(value, dict) and isinstance(value.get("painted"), int):
+            layers = value.get("layers")
+            painted[str(key)] = (
+                value["painted"],
+                tuple(str(layer) for layer in layers) if isinstance(layers, list) else (),
+            )
+    return painted
+
+
 def read_withheld(packet: Path) -> dict[str, str]:
     try:
         data = json.loads((packet / ".opengrader" / WITHHELD_FILENAME).read_text(encoding="utf-8"))
@@ -126,6 +179,7 @@ def _tasks_for(
     document: StudentSubmissionDocument,
     qa: QADocument,
     withheld: Mapping[str, str] | None = None,
+    painted: Mapping[str, tuple[int, tuple[str, ...]]] | None = None,
 ) -> list[AgentTask]:
     solutions = solution_entries_for_submission(qa, document)
     tasks: list[AgentTask] = []
@@ -159,6 +213,10 @@ def _tasks_for(
                 image_withheld=(withheld or {}).get(
                     f"{document.student_id}/{question.question_id}", ""
                 ),
+                image_painted=(painted or {}).get(f"{document.student_id}/{question.question_id}", (0, ()))[0],
+                image_painted_layers=(painted or {}).get(
+                    f"{document.student_id}/{question.question_id}", (0, ())
+                )[1],
             )
         )
     return tasks
@@ -175,11 +233,12 @@ def load_tasks(packet: str | Path, *, question: str = "") -> list[AgentTask]:
     root = Path(packet)
     qa = _packet_qa(root)
     withheld = read_withheld(root)
+    painted = read_painted(root)
     tasks: list[AgentTask] = []
     for _path, document in _documents(root):
         tasks.extend(
             task
-            for task in _tasks_for(document, qa, withheld)
+            for task in _tasks_for(document, qa, withheld, painted)
             if not question or task.question_id == question
         )
     # Question by question, the way a person grades: one rubric in mind at a time.

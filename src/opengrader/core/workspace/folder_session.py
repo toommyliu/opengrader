@@ -949,3 +949,95 @@ def shared_workspace_for(submissions: str | Path) -> Path | None:
     except (OSError, ValueError, sqlite3.Error):
         return None
     return None
+
+
+# ---------------------------------------------------------------------------
+# Where an answer is cut from (a person moving a crop)
+# ---------------------------------------------------------------------------
+
+
+def submission_file(workspace: Workspace, assignment_id: str, submission_id: int) -> Path:
+    """The `.submission.md` a folder session's submission was read from."""
+    folder = locate_submissions_dir(workspace, assignment_id)
+    if folder is None:
+        raise WriteBackError("The class folder could not be found; it may have moved.")
+    with workspace.connect() as db:
+        row = db.execute(
+            "SELECT source_key FROM submissions WHERE assignment_id=? AND id=?",
+            (assignment_id, submission_id),
+        ).fetchone()
+    if row is None or not str(row[0]).startswith("pipeline:"):
+        raise WorkspaceNotFound("Submission not found.")
+    path = folder / str(row[0]).removeprefix("pipeline:")
+    if not path.is_file():
+        raise WriteBackError(f"{path.name} is no longer in the class folder.")
+    return path
+
+
+def bring_in_cuts(
+    workspace: Workspace,
+    assignment_id: str,
+    submission_id: int,
+    path: Path,
+    question_ids: tuple[str, ...],
+) -> None:
+    """Show the browser the crops a person moved in `path` (`pages/regions`):
+    each new crop is stored, the answers point at it, and their old reading,
+    of the old crop, is cleared — as it was in the file. Grades are not
+    touched. Call under `folder_lock`, after the file was written."""
+    from dataclasses import replace
+
+    from PIL import Image
+
+    from opengrader.core.submissions.student_file import load_student_submission_markdown
+    from opengrader.core.workspace.store import DOCUMENT, asset_url, record_event
+
+    document = load_student_submission_markdown(path)
+    crops = {question.question_id: question for question in document.questions}
+    stored: dict[str, tuple[str | None, tuple, tuple[int | None, int | None]]] = {}
+    for question_id in question_ids:
+        crop = crops.get(question_id)
+        if crop is None or not crop.response_image_path:
+            continue
+        relative = workspace.add_asset(Path(crop.response_image_path))
+        with Image.open(workspace.asset(relative)) as image:
+            stored[question_id] = (relative, crop.source_segments, image.size)
+    if not stored:
+        return
+    key = (assignment_id, submission_id)
+    with workspace.connect(write=True) as db:
+        row = db.execute(
+            "SELECT original FROM submissions WHERE assignment_id=? AND id=?", key
+        ).fetchone()
+        if row is None:
+            return
+        original = DOCUMENT.validate_json(row[0])
+        original = replace(
+            original,
+            questions=[
+                replace(
+                    question,
+                    response_image_path=stored[question.question_id][0],
+                    source_segments=stored[question.question_id][1],
+                    response_text="",
+                    response_confidence=None,
+                    response_source=None,
+                )
+                if question.question_id in stored
+                else question
+                for question in original.questions
+            ],
+            scan_warnings=document.scan_warnings,
+        )
+        db.execute(
+            "UPDATE submissions SET original=? WHERE assignment_id=? AND id=?",
+            (DOCUMENT.dump_json(original).decode(), *key),
+        )
+        for question_id, (relative, _segments, (width, height)) in stored.items():
+            db.execute(
+                """UPDATE answers SET value=json_set(value, '$.response_image_url', ?,
+                   '$.response_image_width', ?, '$.response_image_height', ?, '$.response_text', '')
+                   WHERE assignment_id=? AND submission_id=? AND question_id=?""",
+                (asset_url(relative), width, height, *key, question_id),
+            )
+        record_event(db, assignment_id, kind="submission", submission_id=submission_id)

@@ -369,6 +369,12 @@ def command(
 
     from opengrader.core import egress
 
+    from opengrader.core.grading.identities import folder_scrubber
+
+    identities = folder_scrubber(input_path, submissions=paths)
+    member_identities = {
+        _member_id(d): (d.student_name, d.student_id) for d in documents
+    }
     drafts: dict[tuple[str, str], RubricDraft] = {}
     with egress.recording(input_path):
         for target in to_draft:
@@ -383,7 +389,17 @@ def command(
                 samples=samples,
             )
             try:
-                draft = draft_rubric(request, generate=generate)
+                draft = draft_rubric(
+                    request,
+                    generate=generate,
+                    # Many students' answers go in one prompt: scrub the
+                    # authors' own names/IDs and the whole roster's.
+                    scrub=identities.for_students(
+                        member_identities[r.member_id]
+                        for r in target.responses
+                        if r.member_id in member_identities
+                    ),
+                )
             except LLMError as exc:
                 err(f"{label}: model call failed: {exc}")
                 results.append(DraftResult(target.question_id, target.version, "failed", f"model error: {exc}"))

@@ -1,0 +1,111 @@
+1
+00:00:00,350 --> 00:00:03,961
+This video shows the easy way to install Opengrader on a Mac.
+
+2
+00:00:03,961 --> 00:00:06,874
+Start on the Opengrader repository on GitHub.
+
+3
+00:00:07,517 --> 00:00:10,273
+Click the green Code button, and choose Download ZIP.
+
+4
+00:00:14,517 --> 00:00:17,385
+When the download finishes, open your Downloads folder.
+
+5
+00:00:18,050 --> 00:00:20,605
+Rename the opengrader-main folder to Opengrader.
+
+6
+00:00:22,550 --> 00:00:25,727
+Then drag it into your Documents folder, where it can stay.
+
+7
+00:00:27,550 --> 00:00:32,773
+Open it, find the file named Install Opengrader (Mac).command, and double-click it.
+
+8
+00:00:33,550 --> 00:00:40,144
+The first time, macOS blocks it, because the script was downloaded from the internet and Apple can't verify it.
+
+9
+00:00:40,144 --> 00:00:41,048
+Click Done.
+
+10
+00:00:41,683 --> 00:00:49,117
+To allow it, open the Apple menu, then System Settings, then Privacy and Security, and scroll down to the Security section.
+
+11
+00:00:49,783 --> 00:00:55,524
+Next to the message that the installer was blocked, click Open Anyway, and confirm with Open Anyway again.
+
+12
+00:00:58,783 --> 00:01:00,964
+Enter your Mac password and click OK.
+
+13
+00:01:01,617 --> 00:01:07,422
+The installer copies Opengrader into your Library folder and adds an Opengrader icon to your Desktop.
+
+14
+00:01:07,422 --> 00:01:09,511
+Press Enter to close the window.
+
+15
+00:01:10,150 --> 00:01:13,361
+You can now close Terminal, System Settings, and Finder.
+
+16
+00:01:15,483 --> 00:01:18,436
+Double-click the Opengrader icon on your Desktop.
+
+17
+00:01:18,436 --> 00:01:24,280
+The first launch installs Python and everything Opengrader needs, which can take a minute or two.
+
+18
+00:01:24,280 --> 00:01:26,037
+Later launches are quick.
+
+19
+00:01:26,683 --> 00:01:31,669
+When the main screen opens, expand Check this computer, and press the Check this computer button.
+
+20
+00:01:32,317 --> 00:01:38,094
+Opengrader checks Python, its packages, the Tesseract text reader, and the optional AI tools.
+
+21
+00:01:38,750 --> 00:01:40,622
+Everything required is installed.
+
+22
+00:01:40,622 --> 00:01:47,965
+The local AI server isn't running, so the summary says Opengrader will work, and only some optional features are unavailable.
+
+23
+00:01:48,617 --> 00:01:51,197
+Close the check, and scroll down to Browser app.
+
+24
+00:01:51,850 --> 00:01:58,640
+To grade in a web browser as well, expand Browser app, and tick Show Open in browser on the Start grading card.
+
+25
+00:01:58,640 --> 00:02:01,153
+Node.js is already found on this Mac.
+
+26
+00:02:01,817 --> 00:02:04,421
+Press Check again, then scroll back to the top.
+
+27
+00:02:05,083 --> 00:02:09,777
+The Start grading card now has an Open in browser button, next to Launch Grading.
+
+28
+00:02:09,777 --> 00:02:12,403
+Opengrader is installed and ready to use.

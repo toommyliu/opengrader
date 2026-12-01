@@ -6,6 +6,12 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from opengrader.core.crypto import encryption_available
+from opengrader.core.homebrew import (
+    HOMEBREW_INSTALL_COMMAND,
+    HOMEBREW_URL,
+    find_homebrew,
+    homebrew_version,
+)
 
 if TYPE_CHECKING:
     from opengrader.core.app_config import LatencyMeasurement, ResolvedAI
@@ -21,6 +27,13 @@ _STATUS_ORDER: dict[CheckStatus, int] = {
 
 MINIMUM_TESSERACT_VERSION = (4, 0)
 TESSERACT_CHECK_NAME = "Tesseract OCR"
+# Mac only, and never needed: it is what the app's Install buttons use.
+HOMEBREW_CHECK_NAME = "Homebrew (optional)"
+# The local AI is never needed to grade, and its rows say so in their names:
+# a teacher reading "WARN Ollama server" must not think Opengrader needs it.
+OLLAMA_SERVER_CHECK_NAME = "Ollama server (optional local AI)"
+OLLAMA_VISION_CHECK_NAME = "Ollama vision model (optional)"
+OLLAMA_GRADING_CHECK_NAME = "Ollama grading model (optional)"
 
 
 @dataclass(frozen=True)
@@ -153,9 +166,9 @@ def evaluate_ollama(
         reason = probe.error or "no server listening"
         return (
             EnvironmentCheck(
-                name="Ollama server",
+                name=OLLAMA_SERVER_CHECK_NAME,
                 status="degraded",
-                detail=f"not reachable at {probe.host} ({reason})",
+                detail=f"not reachable at {probe.host} ({reason}); not needed to grade",
                 impact="Optional: handwriting transcription and LLM grading are unavailable.",
                 fix="ollama serve   (install from https://ollama.com if missing)",
             ),
@@ -163,7 +176,7 @@ def evaluate_ollama(
 
     checks = [
         EnvironmentCheck(
-            name="Ollama server",
+            name=OLLAMA_SERVER_CHECK_NAME,
             status="ready",
             detail=f"{len(probe.models)} model(s) installed at {probe.host}",
         )
@@ -171,7 +184,7 @@ def evaluate_ollama(
 
     wanted: list[tuple[str, str, str]] = [
         (
-            "Ollama vision model",
+            OLLAMA_VISION_CHECK_NAME,
             vision_model,
             "Optional: handwriting/name/ID transcription falls back to Tesseract only.",
         )
@@ -179,7 +192,7 @@ def evaluate_ollama(
     if text_model and text_model != vision_model:
         wanted.append(
             (
-                "Ollama grading model",
+                OLLAMA_GRADING_CHECK_NAME,
                 text_model,
                 "Optional: `opengrader automated-grading --llm` cannot grade free responses.",
             )
@@ -267,6 +280,29 @@ def evaluate_canvas_sak(probe: ToolProbe) -> EnvironmentCheck:
         detail="not on PATH (optional)",
         impact="Optional: `opengrader canvas-export` cannot push grades to Canvas.",
         fix="uv sync   (then run: canvas-sak help-me-setup)",
+    )
+
+
+def evaluate_homebrew(probe: ToolProbe) -> EnvironmentCheck:
+    """Homebrew is optional: missing, it only means Opengrader cannot install
+    Tesseract or Node.js for you, so it is never `broken`."""
+    if probe.found:
+        version = probe.version_text or "installed"
+        where = f" at {probe.path}" if probe.path else ""
+        return EnvironmentCheck(
+            name=HOMEBREW_CHECK_NAME,
+            status="ready",
+            detail=f"{version}{where} — used by the Install Tesseract and "
+            "Install Node.js buttons",
+        )
+    return EnvironmentCheck(
+        name=HOMEBREW_CHECK_NAME,
+        status="degraded",
+        detail="not installed",
+        impact="Optional: Opengrader cannot install Tesseract or Node.js for "
+        "you; install them yourself, or install Homebrew first "
+        f"({HOMEBREW_URL}; in the app: Check this computer → Set up Homebrew…).",
+        fix=HOMEBREW_INSTALL_COMMAND,
     )
 
 
@@ -605,6 +641,13 @@ def probe_canvas_sak() -> ToolProbe:
     return ToolProbe(found=path is not None, path=path)
 
 
+def probe_homebrew() -> ToolProbe:
+    path = find_homebrew()
+    if path is None:
+        return ToolProbe(found=False)
+    return ToolProbe(found=True, path=path, version_text=homebrew_version(path))
+
+
 def probe_graphics() -> tuple[str, bool, str]:
     from opengrader.tui.terminal_graphics import detect_graphics_capability
 
@@ -677,6 +720,9 @@ def build_environment_report(
     )
 
     checks.append(evaluate_tesseract(probe_tesseract()))
+    # Right after Tesseract: on a Mac it is what installs it.
+    if sys.platform == "darwin":
+        checks.append(evaluate_homebrew(probe_homebrew()))
 
     # A cloud provider is checked on its own terms and never probed as if it
     # were Ollama, so a cloud-only machine without Ollama can still be ready.

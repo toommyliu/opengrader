@@ -254,13 +254,23 @@ def default_workspace_output_dir(root: str | Path) -> Path:
     return folder.parent / f"{folder.name}-ai-assistant"
 
 
-def _stage_submissions(workspace, assignment_id: str, destination: Path) -> int:  # noqa: ANN001
+def _stage_submissions(
+    workspace,  # noqa: ANN001
+    assignment_id: str,
+    destination: Path,
+    scans: dict[str, Path] | None = None,
+) -> int:
     """Each submission as the workspace has it now, as a `.submission.md`.
 
     Only what a packet may carry is written: no scan, no name or ID crop, no
     scan warnings, and no roster candidates (they name other students). A
     submission without an identity of its own — none read yet, or the same
     as another's — is given `submission-<id>` so every one gets its own code.
+
+    `scans`, when given, is filled with each staged file (relative to
+    `destination`) → the workspace's copy of its scan, for the answer-image
+    check to look at the page each answer was cut from. The scan itself is
+    never staged.
     """
     from opengrader.core.workspace.store import WorkspaceNotFound
 
@@ -283,7 +293,13 @@ def _stage_submissions(workspace, assignment_id: str, destination: Path) -> int:
                     target = folder / "responses" / f"{safe}{asset.suffix}"
                     target.parent.mkdir(exist_ok=True)
                     shutil.copyfile(asset, target)
-                    image = str(target)
+                    # Relative, as a class folder writes it: the packet's
+                    # copy of this file then names the packet's copy of the
+                    # image. An absolute path would name this scratch folder,
+                    # deleted when the copy is made, and the image check
+                    # would paint (or remove) the scratch file, not the
+                    # packet's.
+                    image = target.relative_to(folder).as_posix()
             questions.append(replace(question, response_image_path=image))
         staged = replace(
             document,
@@ -303,6 +319,11 @@ def _stage_submissions(workspace, assignment_id: str, destination: Path) -> int:
         (folder / f"{submission.id}.submission.md").write_text(
             render_student_submission_markdown(staged), encoding="utf-8"
         )
+        if scans is not None and document.source_pdf:
+            try:
+                scans[f"{submission.id}/{submission.id}.submission.md"] = workspace.asset(document.source_pdf)
+            except WorkspaceNotFound:
+                pass
         count += 1
     return count
 
@@ -343,7 +364,8 @@ def prepare_workspace_packet(
     with tempfile.TemporaryDirectory(prefix=_STAGING_PREFIX, dir=scratch_parent) as scratch:
         staging = Path(scratch)
         submissions = staging / "submissions"
-        if not _stage_submissions(workspace, assignment_id, submissions):
+        scans: dict[str, Path] = {}
+        if not _stage_submissions(workspace, assignment_id, submissions, scans):
             raise AgentError("this assignment has no submissions yet, so there is nothing to copy")
         qa_path = staging / KEY_FILENAME
         qa_path.write_text(source, encoding="utf-8")
@@ -359,11 +381,34 @@ def prepare_workspace_packet(
             check_crops=check_crops,
             purpose=purpose,
             now=stamp,
+            roster=_roster_identities(workspace, folder) if check_crops else (),
+            scans=scans,
         )
         keys.mkdir(parents=True, exist_ok=True)
         key_path = keys / packet.key_path.name
         shutil.move(str(packet.key_path), key_path)
     return replace(packet, key_path=key_path)
+
+
+def _roster_identities(workspace, root: Path) -> list[tuple[str, str]]:  # noqa: ANN001
+    """Every student the workspace's roster (its People page) names, and any
+    roster file in the workspace folder: the answer images are searched for
+    these names and IDs too. The assignment's own students are added by
+    `build_agent_packet`."""
+    from opengrader.core.workspace.roster import students
+
+    from .page_redaction import class_identities
+
+    found: list[tuple[str, str]] = []
+    try:
+        for student in students(workspace):
+            name = " ".join(f"{student.first_name} {student.last_name}".split())
+            if name or student.sid.strip():
+                found.append((name, student.sid.strip()))
+    except Exception:  # noqa: BLE001 - an old workspace without a roster table
+        pass
+    found += class_identities(root)
+    return list(dict.fromkeys(found))
 
 
 def list_workspace_packets(root: str | Path, assignment_id: str) -> list[Path]:

@@ -1309,3 +1309,153 @@ def test_each_stage_counts_its_own_work_against_a_total_that_stays_put(
     n = stages.split_count
     assert extracted == [(done, n) for done in range(n + 1)]
     assert graded == [(0, 3), (1, 3), (2, 3), (3, 3)]
+
+
+# --- An accepted split plan, and a scan that can't show where papers start ---
+
+
+def _accept_plan(request: PipelineRequest, starts=(1, 3), section: str = "") -> None:
+    from opengrader.core.pages.split_plan import SplitPlan, scan_digest, write_split_plan
+
+    write_split_plan(
+        request.output_dir,
+        SplitPlan(request.scan.name, scan_digest(request.scan), 4, tuple(starts)),
+        section=section,
+    )
+
+
+def test_the_split_input_is_the_scan_itself_and_nothing_for_a_split_folder(tmp_path) -> None:
+    from opengrader.core.pipeline import split_input_pdf
+
+    request = _request(tmp_path)
+    assert split_input_pdf(request) == request.scan
+    folder = tmp_path / "already-split"
+    folder.mkdir()
+    assert split_input_pdf(_request(tmp_path, scan=folder)) is None
+
+
+def test_an_accepted_plan_reaches_the_splitter_instead_of_every_n(tmp_path) -> None:
+    from opengrader.core.pages.split_plan import plan_path
+
+    request = _request(tmp_path, pages_per_submission=2, fixed_split=True)
+    _accept_plan(request)
+
+    argv = _stage_plan(request, STAGE_SPLIT).argv
+    assert argv[argv.index("--split-plan") + 1] == str(plan_path(request.output_dir))
+    assert "--split" not in argv
+    assert "split plan" in _stage_plan(request, STAGE_SPLIT).reason
+
+
+def test_without_a_plan_the_split_fingerprint_is_the_one_it_always_was(tmp_path) -> None:
+    from opengrader.core.pipeline import _stage_ledger_key
+
+    request = _request(tmp_path)
+    # Hard-coded from the code before split plans existed: a folder with no
+    # plan must never be split (and read) again because of them.
+    assert _stage_ledger_key(request, STAGE_SPLIT)[1] == (
+        "8ec2050aaab1e71ee76990736c8152979f23342b43cc2c460433c3827a3eb4e0"
+    )
+    section = replace(request, section="Section 01", pages_per_submission=6, fixed_split=True)
+    assert _stage_ledger_key(section, STAGE_SPLIT)[1] == (
+        "c45e413ac6df004251498926569196551aa686371b717faacc5fd0ff6541ec23"
+    )
+
+
+def test_accepting_a_plan_splits_again(
+    tmp_path, stages, clean_scan
+) -> None:
+    request = _request(tmp_path)
+    run_pipeline(request)
+
+    _accept_plan(request)
+    stages.calls.clear()
+    second = run_pipeline(request)
+    assert second.stage(STAGE_SPLIT).status is StageStatus.RAN
+    assert "--split-plan" in stages.argv_for(STAGE_SPLIT)
+
+
+def test_an_unchanged_plan_is_reused_and_a_new_one_cuts_again(tmp_path, stages, clean_scan) -> None:
+    request = _request(tmp_path)
+    _accept_plan(request)
+    run_pipeline(request)
+
+    stages.calls.clear()
+    assert run_pipeline(request).stage(STAGE_SPLIT).status is StageStatus.REUSED
+
+    _accept_plan(request, starts=(1, 2))
+    stages.calls.clear()
+    assert run_pipeline(request).stage(STAGE_SPLIT).status is StageStatus.RAN
+
+
+def test_a_plan_for_a_scan_since_replaced_is_ignored_and_said_so(tmp_path, stages, clean_scan) -> None:
+    request = _request(tmp_path)
+    _accept_plan(request)
+    _pdf(request.scan, pages=4).write_bytes(request.scan.read_bytes() + b"\n% rescanned\n")
+    said: list[str] = []
+
+    report = run_pipeline(request, progress=PipelineProgress(on_status=said.append))
+
+    assert report.stage(STAGE_SPLIT).status is StageStatus.RAN
+    assert "--split-plan" not in stages.argv_for(STAGE_SPLIT)
+    assert any("plan was not used" in line for line in said)
+
+
+def test_a_plan_is_not_applied_over_papers_already_read(tmp_path, stages, clean_scan) -> None:
+    from opengrader.core.submissions.manifest import ExtractionRecord, append_record
+
+    request = _request(tmp_path)
+    run_pipeline(request)
+    append_record(request.submissions_dir, ExtractionRecord(
+        key="submission-0001", source=str(request.split_dir / "submission-0001.pdf"),
+        source_sha256="x", settings_id="y",
+    ))
+    _accept_plan(request)
+    stages.calls.clear()
+
+    report = run_pipeline(request)
+
+    assert report.split_plan_refused and not report.ok
+    assert STAGE_SPLIT not in stages.stages() and STAGE_EXTRACT not in stages.stages()
+    detail = report.stage(STAGE_SPLIT).detail
+    assert "merge-submissions" in detail and "shift+X" in detail and "split-plan.json" in detail
+
+
+def test_a_scan_that_cant_show_where_papers_start_pauses_at_the_split(
+    tmp_path, stages, clean_scan, monkeypatch
+) -> None:
+    def unclear(argv, *, status_callback=None, **_kwargs) -> None:
+        stages.calls.append((STAGE_SPLIT, list(argv)))
+        if "--pages-per-submission" not in argv and "--split-plan" not in argv:
+            raise submission_splitter.StartsUnclear("no page was read as the first page of a paper")
+        stages.split(argv)
+        stages.calls.pop()
+
+    monkeypatch.setattr(submission_splitter, "run_cli", unclear)
+    request = _request(tmp_path)
+
+    report = run_pipeline(request)
+
+    assert report.split_starts_needed and report.paused_for_review and report.ok
+    assert not report.split_review_needed
+    assert STAGE_EXTRACT not in stages.stages()
+    detail = report.stage(STAGE_SPLIT).detail
+    assert "no page was read as the first page of a paper" in detail
+    assert f"opengrader agent layout prepare --split {request.output_dir}" in detail
+    assert "--pages-per-submission" in detail and "by hand" in detail
+    assert read_manifest(request.output_dir, filename=RUN_LEDGER_FILENAME).get(STAGE_SPLIT) is None
+
+    # Either answer carries the run on.
+    with_count = run_pipeline(replace(request, pages_per_submission=2))
+    assert with_count.stage(STAGE_SPLIT).status is StageStatus.RAN and not with_count.split_starts_needed
+    _accept_plan(request)
+    with_plan = run_pipeline(request)
+    assert with_plan.stage(STAGE_SPLIT).status is StageStatus.RAN and not with_plan.split_starts_needed
+
+
+def test_nobody_is_asked_how_to_split_a_scan_a_plan_already_cuts(tmp_path) -> None:
+    from opengrader.core.pipeline import split_question
+
+    request = _request(tmp_path, pages_per_submission=2)
+    assert split_question(request) is not None
+    _accept_plan(request)
+    assert split_question(request) is None

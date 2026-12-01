@@ -1177,3 +1177,28 @@ def test_a_dry_run_remembers_nothing(tmp_path: Path) -> None:
     solutions, submissions, _student = _cohort_case(tmp_path)
     _auto_grade(solutions, submissions, "--dry-run")
     assert not (submissions / ".opengrader" / RECORD_FILENAME).exists()
+
+
+def test_llm_prompts_carry_no_student_or_classmate_identity(tmp_path: Path) -> None:
+    from opengrader.core.identity_scrub import IdentityScrubber
+
+    md = LLM_SUBMISSION_MD.replace(
+        "Response text: green", "Response text: green says Test Student 123456789 and Jane Roe 987654"
+    )
+    submission_path, qa_doc = _write_case(tmp_path, md)
+    stub = _StubGenerator({"rubric_labels": ["Incorrect"], "confidence": 0.9})
+
+    grade_student_file(
+        submission_path,
+        qa_doc,
+        llm_generate=stub,
+        identities=IdentityScrubber([("Jane Roe", "987654")]),
+    )
+
+    assert stub.prompts
+    for prompt in stub.prompts:
+        for leaked in ("Test Student", "123456789", "Jane Roe", "987654"):
+            assert leaked not in prompt
+    assert any("[id removed]" in prompt for prompt in stub.prompts)
+    # The submission file still holds what the student wrote.
+    assert "Jane Roe 987654" in submission_path.read_text()

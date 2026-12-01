@@ -721,16 +721,31 @@ def test_unset_escalate_only_is_not_written() -> None:
 
 
 def test_cloud_calls_write_one_line_each_with_category_and_never_content(
-    cloud, tmp_path
+    cloud, tmp_path, monkeypatch
 ) -> None:
+    from PIL import Image
+
+    from opengrader.core.agent import page_redaction
+
     spec, _reader, _sent = cloud
     settings = _consent(_settings(spec))
     resolved = app_config.resolve(settings, environ={"SAFEGUARD_KEY": "sk-" + "z" * 20})
+    # Answer crops are painted before a cloud send; stand in for Tesseract
+    # (tests/unit/ocr/test_cloud_crop_painting.py tests the painting itself).
+    monkeypatch.setattr(
+        page_redaction,
+        "redact_crop",
+        lambda image, **_kw: page_redaction.PageRedaction(image=image.convert("RGB"), painted=0),
+    )
+    crops = []
+    for name in ("q1.png", "q2.png"):
+        Image.new("RGB", (40, 20), "white").save(tmp_path / name)
+        crops.append(tmp_path / name)
 
     with egress.recording(tmp_path) as log:
         reader = app_config.vision_reader(resolved)
-        reader.extract_handwriting_only(image_path="q1.png")
-        reader.extract_question_prompt_and_answer(image_path="q2.png")
+        reader.extract_handwriting_only(image_path=crops[0])
+        reader.extract_question_prompt_and_answer(image_path=crops[1])
         with pytest.raises(IdentityFieldBlocked):
             reader.extract_field_text(image_path="name.png", field_kind="name")
         app_config.text_generate(resolved)("Grade: " + SECRET_ANSWER)
@@ -747,8 +762,10 @@ def test_cloud_calls_write_one_line_each_with_category_and_never_content(
     raw = log.read_text()
     assert SECRET_ANSWER not in raw and "Grace" not in raw and "sk-" not in raw
     assert set(lines[0]) <= {
-        "at", "provider", "host", "category", "count", "input_tokens", "output_tokens"
+        "at", "provider", "host", "category", "count", "input_tokens", "output_tokens",
+        "redaction",
     }
+    assert [line.get("redaction") for line in lines] == ["clean", "clean", None]
 
 
 def test_local_calls_write_nothing_and_clear_usage(tmp_path) -> None:

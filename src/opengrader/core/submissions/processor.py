@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Callable, Literal, Mapping
 import numpy as np
 from PIL import Image
 
+from opengrader.core.question_types import FREE_RESPONSE
 from opengrader.core.source_location import QuestionSourceSegment
 from opengrader.core.roster import load_roster_students
 from opengrader.core.submissions.name_match import name_similarity
@@ -46,6 +47,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from opengrader.core.bubble_sheet import BubbleSheetLayout
     from opengrader.core.pages.catalog import PageCatalog
     from opengrader.core.pages.extract import CatalogCrops
+    from opengrader.core.submissions.canvas_download import CanvasFileName
     from opengrader.core.ocr import OcrConfig
     from opengrader.core.ocr.vision_reader import VisionReader
 from opengrader.core.ocr.math_ocr import (
@@ -135,11 +137,21 @@ class _ScanLayout:
 class _RosterEntry:
     student_id: str
     name: str
+    # Canvas's own number for the student, known only from a Canvas gradebook
+    # export; it is what a Canvas download's file names carry.
+    canvas_user_id: str = ""
 
 
 def _load_roster(path: Path) -> list[_RosterEntry]:
+    from .canvas_download import canvas_user_ids
+
+    canvas_ids = canvas_user_ids(path)
     return [
-        _RosterEntry(student_id=student.student_id, name=student.name)
+        _RosterEntry(
+            student_id=student.student_id,
+            name=student.name,
+            canvas_user_id=canvas_ids.get(student.student_id, ""),
+        )
         for student in load_roster_students(path)
     ]
 
@@ -405,7 +417,17 @@ def _apply_roster_identity(
     progress_callback: Callable[[str], None],
     resolve_ambiguous: "AmbiguityResolver | None" = None,
     qr_student_id: str | None = None,
+    *,
+    pdf_path: Path | None = None,
 ) -> StudentSubmissionDocument:
+    if not qr_student_id and pdf_path is not None:
+        from .canvas_download import canvas_file_identity
+
+        canvas = canvas_file_identity(pdf_path)
+        if canvas is not None:
+            decided = _apply_canvas_identity(document, canvas, roster, progress_callback)
+            if decided is not None:
+                return decided
     if qr_student_id:
         entry = None
         for candidate in roster or []:
@@ -477,6 +499,82 @@ def _apply_roster_identity(
             ),
         )
     return document
+
+
+def _apply_canvas_identity(
+    document: StudentSubmissionDocument,
+    canvas: "CanvasFileName",
+    roster: list[_RosterEntry] | None,
+    progress_callback: Callable[[str], None],
+) -> StudentSubmissionDocument | None:
+    """Who uploaded this file, by Canvas's word — or None to decide from the
+    paper as usual (no roster student fits Canvas's name, or several do).
+
+    Canvas knows which account uploaded a file; handwriting is often misread.
+    So Canvas's student wins, and a paper that reads as someone else on the
+    roster is flagged for a person to look at, never silently re-assigned.
+    """
+    from .canvas_download import match_canvas_student
+
+    if not roster:
+        if document.student_name.strip() or not canvas.name_key:
+            return None
+        progress_callback(f"  Canvas: named '{canvas.name_key}' from the file name (no roster).")
+        # Squashed (`smithjohn`) and unconfirmed: below the review floor.
+        return replace(document, student_name=canvas.name_key, name_confidence=60.0)
+
+    match = match_canvas_student(canvas, roster)
+    entry = match.entry
+    if entry is None:
+        if match.candidates:
+            progress_callback(
+                f"  Canvas: '{canvas.name_key}' fits several students on the roster; "
+                "reading the paper to tell them apart."
+            )
+            paper = _apply_roster_identity(document, list(match.candidates), progress_callback)
+            if paper.student_id and any(
+                paper.student_id == item.student_id for item in match.candidates
+            ):
+                return paper
+            return replace(
+                document,
+                id_candidates=tuple(
+                    IdentityCandidate(student_id=item.student_id, name=item.name)
+                    for item in match.candidates
+                ),
+            )
+        progress_callback(
+            f"  Canvas: no one on the roster is named like '{canvas.name_key}'; "
+            "reading the name on the paper instead."
+        )
+        return None
+
+    warnings = list(document.scan_warnings)
+    if document.student_id.strip() or document.student_name.strip():
+        paper = resolve_student_identity(document.student_id, document.student_name, roster)
+        if (
+            paper.status == "matched"
+            and paper.entry is not None
+            and paper.entry.student_id != entry.student_id
+        ):
+            warnings.append(
+                f"Canvas says {entry.name} ({entry.student_id}) uploaded this file, but "
+                f"the name or ID written on it reads as {paper.entry.name} "
+                f"({paper.entry.student_id}). It is graded as {entry.name}; check the "
+                "paper in case a student uploaded someone else's work."
+            )
+    how = "Canvas user ID" if match.exact else "Canvas file name"
+    progress_callback(f"  Canvas: {entry.name} ({entry.student_id}) by the {how}.")
+    confidence = 100.0 if match.exact else 95.0
+    return replace(
+        document,
+        student_name=entry.name,
+        student_id=entry.student_id,
+        name_confidence=confidence,
+        id_confidence=confidence,
+        id_candidates=(),
+        scan_warnings=tuple(warnings),
+    )
 
 
 UNASSIGNED_SECTION = "unassigned"
@@ -1645,38 +1743,42 @@ def _build_document_from_page_catalog(
     debug: bool = False,
     progress: ExtractionProgress | None = None,
     progress_callback: Callable[[str], None] = lambda _message: None,
+    outlines: tuple = (),
 ) -> StudentSubmissionDocument:
     from opengrader.core.pages.extract import crop_submission
 
     progress = progress or ExtractionProgress()
     crops = crop_submission(pdf_path, submission_dir, catalog, dpi=dpi, debug=debug)
-
-    transcribe = llm_responses or escalate_floor is not None
-    reader = vision_reader if transcribe else None
-    if reader is not None:
-        progress.file_start(pdf_path.name, sum(1 for q in crops.questions if q.response_image_path))
-    questions = []
-    for question in crops.questions:
-        if transcribe and question.response_image_path:
-            text, confidence, source, provider = transcribe_crop(
-                submission_dir / question.response_image_path,
-                question_id=question.question_id,
-                vision_reader=reader,
-                progress_callback=progress_callback,
-                math_latex=llm_math,
-                math_transcriber=math_transcriber,
-                escalate_floor=escalate_floor,
+    transcription = dict(
+        vision_reader=vision_reader,
+        llm_responses=llm_responses,
+        llm_math=llm_math,
+        math_transcriber=math_transcriber,
+        escalate_floor=escalate_floor,
+        progress=progress,
+        progress_callback=progress_callback,
+    )
+    # Only with an answer key: it says which numbers to look for, and a run
+    # without one waits for it on scans like these (`pipeline._answer_key_gate`).
+    if outlines and not crops.opengrader_pages and not _crops_cover_the_key(crops.questions, outlines):
+        # Pages the student wrote from scratch, or a printed assignment whose
+        # questions the catalog did not all find: read the numbers written
+        # beside the answers, and keep that when it finds more.
+        cropped = sum(1 for q in crops.questions if q.response_image_path)
+        if not crops.printed_pages or _freeform_finds_more(pdf_path, outlines, cropped):
+            progress_callback("Reading the question numbers written beside the answers…")
+            return _build_document_from_freeform(
+                pdf_path, submission_dir, outlines, dpi=dpi, **transcription
             )
-            question = replace(
-                question,
-                response_text=text,
-                response_confidence=confidence,
-                response_source=source,
-                response_provider=provider,
-            )
-            if reader is not None:
-                progress.response(pdf_path.name, question.question_id)
-        questions.append(question)
+    warnings = list(crops.warnings)
+    listed = _list_unfound_questions(crops.questions, outlines)
+    if len(listed) > len(crops.questions):
+        unfound = [q.question_id for q in listed[len(crops.questions):]]
+        warnings.append(
+            "The answer key has question(s) found on none of this paper's pages: "
+            + ", ".join(unfound) + ". They have no crop; check the paper."
+        )
+    questions = _transcribe_questions(pdf_path, submission_dir, listed, **transcription)
 
     student_name, name_confidence = _read_identity_field(
         submission_dir, crops.name_image, "name", vision_reader, progress_callback,
@@ -1700,8 +1802,170 @@ def _build_document_from_page_catalog(
         name_confidence=name_confidence,
         id_confidence=id_confidence,
         questions=questions,
-        scan_warnings=tuple(crops.warnings),
+        scan_warnings=tuple(warnings),
     )
+
+
+def _list_unfound_questions(questions: list, outlines: tuple) -> list:
+    """`questions` plus, with a one-version key, each of its graded questions
+    that no page showed, crop-less: a question is never silently absent.
+    (With versions, which ones this paper should have is not known here.)"""
+    if len(outlines) != 1:
+        return list(questions)
+    present = {q.question_id for q in questions}
+    extra = [
+        StudentSubmissionQuestion(
+            question_id=item.key,
+            prompt=item.prompt,
+            possible_points=item.points,
+            response_image_path=None,
+            response_text="",
+        )
+        for item in outlines[0]
+        if not item.stem and item.key not in present
+    ]
+    return [*questions, *extra]
+
+
+def _freeform_finds_more(pdf_path: Path, outlines: tuple, cropped: int) -> bool:
+    from opengrader.core.pages.freeform import best_layout, read_markers
+
+    markers, page_count = read_markers(pdf_path)
+    layout, _items = best_layout(markers, outlines, page_count)
+    return len(layout.questions) - len(layout.missing) > cropped
+
+
+def _crops_cover_the_key(questions: list, outlines: tuple) -> bool:
+    """Every graded question of some version of the key has a crop: the page
+    catalog found them all, printed or not, so nothing is read again."""
+    cropped = {q.question_id for q in questions if q.response_image_path}
+    return any(
+        outline and all(item.key in cropped for item in outline if not item.stem)
+        for outline in outlines
+    )
+
+
+def _build_document_from_freeform(
+    pdf_path: Path,
+    submission_dir: Path,
+    outlines: tuple,
+    *,
+    dpi: int,
+    vision_reader: "VisionReader | None",
+    llm_responses: bool,
+    llm_math: bool,
+    math_transcriber: "MathTranscriber | None",
+    escalate_floor: float | None,
+    progress: ExtractionProgress,
+    progress_callback: Callable[[str], None],
+) -> StudentSubmissionDocument:
+    """A paper the student wrote from scratch: each answer cut from the
+    number written beside it to the next (`pages/freeform.py`)."""
+    from opengrader.core.pages.freeform import (
+        best_layout,
+        crop_segments,
+        read_markers,
+        regions_payload,
+        render_pages,
+        write_regions,
+    )
+
+    markers, page_count = read_markers(pdf_path)
+    layout, items = best_layout(markers, outlines, page_count)
+    by_key = {item.key: item for item in items}
+    found = len(layout.questions) - len(layout.missing)
+    progress_callback(f"  Found {found} of {len(layout.questions)} question number(s) on the pages.")
+
+    responses_dir = submission_dir / "responses"
+    if responses_dir.is_dir():
+        for stale in responses_dir.glob("*.png"):
+            stale.unlink()  # the page catalog's crops of pages it could not read
+    responses_dir.mkdir(parents=True, exist_ok=True)
+    images = render_pages(pdf_path, dpi)
+    cropped = []
+    for question in layout.questions:
+        item = by_key.get(question.key)
+        crop_segments(images, question.segments).save(responses_dir / f"{question.key}.png")
+        cropped.append(
+            StudentSubmissionQuestion(
+                question_id=question.key,
+                prompt=item.prompt if item is not None else "",
+                possible_points=item.points if item is not None else None,
+                question_type=(item.kind if item is not None and item.kind else FREE_RESPONSE),
+                response_image_path=f"{responses_dir.name}/{question.key}.png",
+                response_text="",
+                source_segments=tuple(
+                    QuestionSourceSegment(page_number=s.page, bbox_norm=s.bbox_norm)
+                    for s in question.segments
+                ),
+            )
+        )
+    write_regions(submission_dir, regions_payload(layout))
+    questions = _transcribe_questions(
+        pdf_path,
+        submission_dir,
+        cropped,
+        vision_reader=vision_reader,
+        llm_responses=llm_responses,
+        llm_math=llm_math,
+        math_transcriber=math_transcriber,
+        escalate_floor=escalate_floor,
+        progress=progress,
+        progress_callback=progress_callback,
+    )
+    return StudentSubmissionDocument(
+        student_name="",
+        student_id="",
+        course_code=None,
+        assignment_title="",
+        assignment_version=None,
+        source_pdf=source_pdf_relpath(pdf_path, submission_dir),
+        student_score="",
+        questions=questions,
+        scan_warnings=tuple(layout.warnings),
+    )
+
+
+def _transcribe_questions(
+    pdf_path: Path,
+    submission_dir: Path,
+    crops: list,
+    *,
+    vision_reader: "VisionReader | None",
+    llm_responses: bool,
+    llm_math: bool,
+    math_transcriber: "MathTranscriber | None",
+    escalate_floor: float | None,
+    progress: ExtractionProgress,
+    progress_callback: Callable[[str], None],
+) -> list:
+    transcribe = llm_responses or escalate_floor is not None
+    reader = vision_reader if transcribe else None
+    if reader is not None:
+        progress.file_start(pdf_path.name, sum(1 for q in crops if q.response_image_path))
+    questions = []
+    for question in crops:
+        if transcribe and question.response_image_path:
+            text, confidence, source, provider = transcribe_crop(
+                submission_dir / question.response_image_path,
+                question_id=question.question_id,
+                vision_reader=reader,
+                progress_callback=progress_callback,
+                math_latex=llm_math,
+                math_transcriber=math_transcriber,
+                escalate_floor=escalate_floor,
+            )
+            question = replace(
+                question,
+                response_text=text,
+                response_confidence=confidence,
+                response_source=source,
+                response_provider=provider,
+            )
+            if reader is not None:
+                progress.response(pdf_path.name, question.question_id)
+        questions.append(question)
+    return questions
 
 
 def _read_title(
@@ -1792,7 +2056,8 @@ def _build_document_from_text_layer_only(
         questions=_extract_questions_from_text(lines),
     )
     document = _apply_roster_identity(
-        document, roster, progress_callback, resolve_ambiguous, qr_student_id
+        document, roster, progress_callback, resolve_ambiguous, qr_student_id,
+        pdf_path=pdf_path,
     )
     document = _apply_section(
         document, default_section, section_by_id, progress_callback
@@ -1931,7 +2196,8 @@ def _build_document_from_ocr_result(
         questions=questions,
     )
     doc = _apply_roster_identity(
-        doc, roster, progress_callback, resolve_ambiguous, qr_student_id
+        doc, roster, progress_callback, resolve_ambiguous, qr_student_id,
+        pdf_path=pdf_path,
     )
     doc = _apply_section(doc, default_section, section_by_id, progress_callback)
 
@@ -1940,6 +2206,21 @@ def _build_document_from_ocr_result(
     markdown_path.write_text(markdown_content)
 
     return doc, markdown_path
+
+
+def _reader_for_qr_student(
+    vision_reader: "VisionReader | None", qr_student_id: str | None
+) -> "VisionReader | None":
+    """The reader told whose answer crops these are, when the paper's QR code
+    names the student (read before any answer is): a cloud reader then
+    paints that student's own name by the looser own-name rule as well.
+    Every other path knows the student only after the answers are read, and
+    relies on the roster (which includes the student) instead."""
+    if not qr_student_id or not getattr(vision_reader, "cloud", False):
+        return vision_reader
+    from opengrader.core.ocr.vision_reader import for_student
+
+    return for_student(vision_reader, "", qr_student_id)
 
 
 def build_student_submission_document_unified(
@@ -1968,6 +2249,7 @@ def build_student_submission_document_unified(
     bubble_shuffled: bool = False,
     bubble_form_key: str | None = None,
     page_catalog: "PageCatalog | None" = None,
+    answer_key_outlines: tuple = (),
 ) -> tuple[StudentSubmissionDocument, Path]:
     """Route precedence: OMR, template, page catalog, text layer, OCR layout. Text layers
     bypass models; escalate_floor puts OCR before models.
@@ -1979,6 +2261,17 @@ def build_student_submission_document_unified(
     math_transcriber = (
         resolve_math_transcriber(math_backend, strict=False) if llm_math else None
     )
+    # A cloud reader paints the roster's names and IDs out of every answer
+    # crop before sending it (`GuardedVisionReader`); the CLI usually gives
+    # it the class already, and the roster this paper is matched against is
+    # added here so a caller that only passes `roster` is covered too.
+    if roster and getattr(vision_reader, "cloud", False):
+        from opengrader.core.ocr.vision_reader import with_classmates
+
+        vision_reader = with_classmates(
+            vision_reader,
+            [*getattr(vision_reader, "classmates", ()), *((e.name, e.student_id) for e in roster)],
+        )
 
     if bubble_sheet_layout is not None:
         qr_student_id = _read_qr_student_id(pdf_path)
@@ -1992,7 +2285,8 @@ def build_student_submission_document_unified(
             form_key_override=bubble_form_key,
         )
         document = _apply_roster_identity(
-            document, roster, progress_callback, resolve_ambiguous, qr_student_id
+            document, roster, progress_callback, resolve_ambiguous, qr_student_id,
+            pdf_path=pdf_path,
         )
         document = _apply_section(
             document, default_section, section_by_id, progress_callback
@@ -2004,6 +2298,7 @@ def build_student_submission_document_unified(
 
     if blank_assignment_template:
         qr_student_id = _read_qr_student_id(pdf_path)
+        vision_reader = _reader_for_qr_student(vision_reader, qr_student_id)
         progress_callback("Using blank assignment template for extraction...")
         document, name_field, id_field, name_image, id_image = (
             _build_document_from_assignment_template(
@@ -2021,7 +2316,8 @@ def build_student_submission_document_unified(
             )
         )
         document = _apply_roster_identity(
-            document, roster, progress_callback, resolve_ambiguous, qr_student_id
+            document, roster, progress_callback, resolve_ambiguous, qr_student_id,
+            pdf_path=pdf_path,
         )
         document = _apply_section(
             document, default_section, section_by_id, progress_callback
@@ -2045,6 +2341,7 @@ def build_student_submission_document_unified(
 
     scanned_with_catalog = page_catalog is not None and _is_scan(pdf_path)
     qr_student_id = None if scanned_with_catalog else _read_qr_student_id(pdf_path)
+    vision_reader = _reader_for_qr_student(vision_reader, qr_student_id)
     if has_text_layer and not scanned_with_catalog:
         document, markdown_path = _build_document_from_text_layer_only(
             pdf_path=pdf_path,
@@ -2071,9 +2368,11 @@ def build_student_submission_document_unified(
             debug=save_layout_debug,
             progress=progress,
             progress_callback=progress_callback,
+            outlines=answer_key_outlines,
         )
         document = _apply_roster_identity(
-            document, roster, progress_callback, resolve_ambiguous, qr_student_id
+            document, roster, progress_callback, resolve_ambiguous, qr_student_id,
+            pdf_path=pdf_path,
         )
         document = _apply_section(
             document, default_section, section_by_id, progress_callback

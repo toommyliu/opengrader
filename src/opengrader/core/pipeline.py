@@ -4,6 +4,7 @@ import re
 import shlex
 import time
 from dataclasses import dataclass, replace
+from functools import cached_property
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Sequence
@@ -27,6 +28,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from opengrader.core.app_config import ResolvedAI
     from opengrader.core.cloud_preflight import CloudPreflight
     from opengrader.core.egress import EgressSummary
+    from opengrader.core.pages.split_plan import SplitPlan
     from opengrader.core.submissions.scan_check import ScanReport
 
 STAGE_SCAN_CHECK = "scan-check"
@@ -48,6 +50,11 @@ SPLIT_DIRNAME = "student-pdfs"
 # What runs before that name wrote; a folder that has one keeps using it, so
 # resuming a run does not split the scan again.
 LEGACY_SPLIT_DIRNAME = "split"
+# Canvas's "Download Submissions" zip unzips to a folder named submissions/,
+# which is where results go; a run moves such a folder here first.
+CANVAS_DOWNLOAD_DIRNAME = "canvas-download"
+# The command the split stage runs for a Canvas download instead of the splitter.
+CANVAS_IMPORT_COMMAND = "canvas-import"
 
 # With one scan per section, these run once for each section's scan…
 SECTION_STAGES: tuple[str, ...] = (STAGE_SCAN_CHECK, STAGE_SPLIT, STAGE_EXTRACT)
@@ -68,6 +75,12 @@ PAGE_ORDER_DETAIL = "page-order:"
 ANSWER_KEY_DETAIL = "answer-key:"
 # …and when the split looks wrong somewhere (a submission of the wrong length).
 SPLIT_REVIEW_DETAIL = "split-review:"
+# Prefix of the PAUSED split outcome's detail when the scan can't show where
+# each paper starts and nothing else says (no page count, no split plan).
+SPLIT_STARTS_DETAIL = "split-starts:"
+# Prefix of the BLOCKED split outcome's detail when an accepted split plan
+# would re-cut papers that have already been read.
+SPLIT_PLAN_DETAIL = "split-plan:"
 # Prefix of the PAUSED auto-grade outcome's detail when the AI that grades
 # written answers cannot be reached (Ollama not running, say).
 AI_UNAVAILABLE_DETAIL = "ai-unavailable:"
@@ -193,9 +206,17 @@ class PipelineRequest:
     def submissions_dir(self) -> Path:
         return self.output_dir / "submissions"
 
+    @cached_property
+    def canvas_download(self) -> bool:
+        """The input is a Canvas "Download Submissions" zip or its folder:
+        the split stage makes one PDF per student from it, by file name."""
+        from opengrader.core.submissions.canvas_download import looks_like_canvas_download
+
+        return looks_like_canvas_download(self.scan)
+
     @property
     def input_is_split(self) -> bool:
-        return self.scan.is_dir()
+        return self.scan.is_dir() and not self.canvas_download
 
     @property
     def extract_source(self) -> Path:
@@ -294,6 +315,25 @@ class PipelineReport:
         )
 
     @property
+    def split_starts_needed(self) -> bool:
+        """True when the run paused at the split because the scan can't show
+        where each paper starts: it needs a page count, a split plan (where
+        an AI assistant marks the starts), or a split made by hand."""
+        return any(
+            outcome.status is StageStatus.PAUSED and outcome.detail.startswith(SPLIT_STARTS_DETAIL)
+            for outcome in self.stages
+        )
+
+    @property
+    def split_plan_refused(self) -> bool:
+        """True when the run stopped because an accepted split plan would cut
+        again papers that have already been read."""
+        return any(
+            outcome.status is StageStatus.BLOCKED and outcome.detail.startswith(SPLIT_PLAN_DETAIL)
+            for outcome in self.stages
+        )
+
+    @property
     def ai_unavailable(self) -> bool:
         """True when the run paused before auto-grading because the AI that
         grades written answers could not be reached."""
@@ -357,6 +397,39 @@ class PipelineProgress:
 def section_slug(section: str) -> str:
     """A section's name as a folder and file-name prefix: "Section 01" → section-01."""
     return re.sub(r"[^a-z0-9]+", "-", section.strip().lower()).strip("-") or "section"
+
+
+def split_input_pdf(request: PipelineRequest) -> Path | None:
+    """The PDF the split stage cuts, or None when this request has none (a
+    folder of already-split PDFs, a Canvas download, or the whole-class
+    request of a run with one scan per section: ask each of
+    `section_requests` instead).
+
+    It is the scan file itself. The splitter may cut an upright copy of it
+    (`<split>/.opengrader/<stem>-upright.pdf`), but that copy only turns
+    pages, never moves or drops one, so page N here is page N of what is cut.
+    A split plan's page numbers, and the page images a layout folder shows,
+    are numbered by this file.
+    """
+    if request.section_scans or request.input_is_split or request.canvas_download:
+        return None
+    scan = request.scan
+    if scan.suffix.lower() != ".pdf" or not scan.is_file():
+        return None
+    return scan
+
+
+def split_plan_for(request: PipelineRequest) -> tuple["SplitPlan | None", str]:
+    """The accepted split plan the split stage will cut by, and, when there
+    is a plan it won't use (made for another scan, or unreadable), why.
+    Plans live in the class folder, `request.output_dir` (see
+    `core/pages/split_plan.py`), one per section scan."""
+    scan = split_input_pdf(request)
+    if scan is None:
+        return None, ""
+    from opengrader.core.pages.split_plan import plan_for
+
+    return plan_for(request.output_dir, scan, section=request.section)
 
 
 def split_page_count(request: PipelineRequest) -> tuple[int | None, str]:
@@ -432,6 +505,9 @@ def split_question(request: PipelineRequest) -> SplitQuestion | None:
     if not scans:
         return None
     if not any(plan.stage == STAGE_SPLIT and plan.will_run for plan in plan_pipeline(request)):
+        return None
+    # An accepted split plan says where every paper starts: nothing to ask.
+    if all(split_plan_for(item)[0] is not None for item in section_requests(request) or (request,)):
         return None
     return SplitQuestion(pages=pages, source=source, scans=tuple(scans))
 
@@ -539,6 +615,17 @@ def _plan_stage(
 ) -> StagePlan:
     argv = _stage_argv(request, stage)
 
+    if stage == STAGE_SCAN_CHECK and request.canvas_download:
+        return StagePlan(
+            stage=stage,
+            will_run=False,
+            reason=(
+                "a Canvas download holds each student's own upload, not one "
+                "scanned stack, so there is no stack to check"
+            ),
+            status=StageStatus.SKIPPED,
+        )
+
     if stage == STAGE_SPLIT and request.input_is_split:
         return StagePlan(
             stage=stage,
@@ -617,10 +704,13 @@ def _plan_stage(
             status=StageStatus.REUSED,
         )
 
+    reason = _run_reason(request, record)
+    if stage == STAGE_SPLIT and "--split-plan" in argv:
+        reason += "; cuts where the accepted split plan says each paper starts"
     return StagePlan(
         stage=stage,
         will_run=True,
-        reason=_run_reason(request, record),
+        reason=reason,
         argv=argv,
     )
 
@@ -638,6 +728,14 @@ def _stage_argv(request: PipelineRequest, stage: str) -> tuple[str, ...]:
 
 
 def _split_argv(request: PipelineRequest) -> tuple[str, ...]:
+    if request.canvas_download:
+        return (
+            CANVAS_IMPORT_COMMAND,
+            "--input",
+            str(request.scan),
+            "--output",
+            str(request.split_dir),
+        )
     argv = [
         _STAGE_COMMANDS[STAGE_SPLIT],
         "--input",
@@ -648,7 +746,14 @@ def _split_argv(request: PipelineRequest) -> tuple[str, ...]:
     ]
     if request.pages_per_submission:
         argv += ["--pages-per-submission", str(request.pages_per_submission)]
-    if request.fixed_split:
+    plan, _stale = split_plan_for(request)
+    if plan is not None:
+        # The accepted plan decides the cut; the page count is then only the
+        # length each paper is checked against.
+        from opengrader.core.pages.split_plan import plan_path
+
+        argv += ["--split-plan", str(plan_path(request.output_dir, request.section))]
+    elif request.fixed_split:
         # Cutting every N pages checks the scan, turns it upright and puts
         # trustworthy page order right by itself; page matching does its own.
         argv += ["--split", "every-n"]
@@ -801,6 +906,14 @@ def _stage_ledger_key(request: PipelineRequest, stage: str) -> tuple[str, str]:
             ),
         )
 
+    if stage == STAGE_SPLIT and request.canvas_download:
+        from opengrader.core.submissions.canvas_download import canvas_source_fingerprint
+
+        return (
+            canvas_source_fingerprint(request.scan),
+            settings_fingerprint({"canvas_download": True}),
+        )
+
     if stage == STAGE_SPLIT:
         settings = {
             "pages_per_submission": request.pages_per_submission,
@@ -818,6 +931,13 @@ def _stage_ledger_key(request: PipelineRequest, stage: str) -> tuple[str, str]:
             settings["fixed"] = True
         if request.section:
             settings["filename_prefix"] = section_slug(request.section)
+        # Only with a plan, so a folder without one keeps the fingerprint it
+        # always had and is never split (and read) again for nothing.
+        plan, _stale = split_plan_for(request)
+        if plan is not None:
+            from opengrader.core.pages.split_plan import plan_digest
+
+            settings["split_plan"] = plan_digest(plan)
         return (input_fingerprint(request.scan), settings_fingerprint(settings))
 
     if stage == STAGE_EXTRACT:
@@ -962,6 +1082,9 @@ def run_pipeline(
     from opengrader.core.cloud_preflight import plan_cloud_egress
 
     reporter = progress or PipelineProgress()
+    request, moved = move_canvas_folder_aside(request)
+    if moved:
+        reporter.status(moved)
     try:
         order = _stage_order(request)
     except ValueError as exc:
@@ -1161,9 +1284,25 @@ def _run_split(
     from opengrader.cli import submission_splitter
 
     source, settings_id = _stage_ledger_key(request, plan.stage)
-    submission_splitter.run_cli(
-        list(plan.argv[1:]), status_callback=progress.status
-    )
+    if request.canvas_download:
+        return _run_canvas_import(request, plan, progress, started, source, settings_id)
+    split_plan, stale = split_plan_for(request)
+    if stale:
+        progress.status(stale)
+    if split_plan is not None and _split_already_read(request):
+        return _split_plan_refusal(request, plan, started)
+    try:
+        submission_splitter.run_cli(
+            list(plan.argv[1:]), status_callback=progress.status
+        )
+    except submission_splitter.StartsUnclear as exc:
+        return StageOutcome(
+            stage=plan.stage,
+            status=StageStatus.PAUSED,
+            message="can't tell where each paper starts — waiting for a page count or a split plan",
+            detail=split_starts_detail(request, exc.reason),
+            duration_seconds=time.monotonic() - started,
+        )
 
     outputs = sorted(request.split_dir.glob("*.pdf"))
     duration = time.monotonic() - started
@@ -1181,6 +1320,132 @@ def _run_split(
         message=f"split into {len(outputs)} per-student PDF(s)",
         duration_seconds=duration,
         outputs=tuple(str(path) for path in outputs),
+    )
+
+
+def split_starts_detail(request: PipelineRequest, reason: str) -> str:
+    """The PAUSED split outcome's detail: why, and the three ways on."""
+    return "\n".join([
+        SPLIT_STARTS_DETAIL,
+        f"Can't tell where each student's paper starts in {request.scan.name}: {reason}.",
+        "Three ways on:",
+        "  1. Give the number of pages in each paper (Pages per submission; on the "
+        "command line --pages-per-submission N), and the scan is cut every that many pages.",
+        "  2. Have your AI assistant mark where each paper starts: "
+        f"opengrader agent layout prepare --split {shlex.quote(str(request.output_dir))}, "
+        "then accept its plan and run again.",
+        "  3. Split the scan by hand into one PDF per student, and run on that folder.",
+    ])
+
+
+def _split_already_read(request: PipelineRequest) -> bool:
+    """Whether extraction has read any PDF of this request's split folder.
+
+    The extraction manifest (in submissions/.opengrader/) records each PDF
+    it read by path; a record for a PDF in this split folder means papers
+    were read, and may have been graded, from the current cut."""
+    try:
+        target = request.split_dir.resolve()
+    except OSError:
+        return False
+    for record in read_manifest(request.submissions_dir).values():
+        if not record.source:
+            continue
+        try:
+            if Path(record.source).resolve().parent == target:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _split_plan_refusal(request: PipelineRequest, plan: StagePlan, started: float) -> StageOutcome:
+    """Re-cutting after extraction would read new files over papers that may
+    be graded, and a paper that no longer exists would linger as a student.
+    So an accepted plan applies only before extraction; afterwards a cut is
+    mended paper by paper, which carries the grades along."""
+    from opengrader.core.pages.split_plan import plan_path
+
+    return StageOutcome(
+        stage=plan.stage,
+        status=StageStatus.BLOCKED,
+        message=(
+            "a split plan was accepted, but these papers have already been read — "
+            "the scan was not cut again"
+        ),
+        detail="\n".join([
+            SPLIT_PLAN_DETAIL,
+            "Cutting the scan again now would read new files over papers that may "
+            "already be graded.",
+            "To mend a paper that was cut wrong, join it with its neighbour: press "
+            "shift+X on it in the grading app, or run opengrader merge-submissions.",
+            "To keep the split as it is, delete the plan: "
+            f"{plan_path(request.output_dir, request.section)}",
+        ]),
+        duration_seconds=time.monotonic() - started,
+    )
+
+
+def _run_canvas_import(
+    request: PipelineRequest,
+    plan: StagePlan,
+    progress: PipelineProgress,
+    started: float,
+    source: str,
+    settings_id: str,
+) -> StageOutcome:
+    from opengrader.cli import canvas_import
+
+    notes: list[str] = []
+    report = canvas_import.run_cli(
+        list(plan.argv[1:]),
+        status_callback=lambda message: (
+            notes.append(message) if message.startswith("  ") else progress.status(message)
+        ),
+    )
+    outputs = sorted(item.output_pdf for item in report.students)
+    duration = time.monotonic() - started
+    _record_stage(
+        request,
+        plan.stage,
+        source=source,
+        settings_id=settings_id,
+        outputs=outputs,
+        duration_seconds=duration,
+    )
+    return StageOutcome(
+        stage=plan.stage,
+        status=StageStatus.RAN,
+        message=report.summary(),
+        detail="\n".join(line.strip() for line in notes),
+        duration_seconds=duration,
+        outputs=tuple(str(path) for path in outputs),
+    )
+
+
+def move_canvas_folder_aside(request: PipelineRequest) -> tuple[PipelineRequest, str]:
+    """`request` with a Canvas download unzipped to `<out>/submissions/`
+    moved to `<out>/canvas-download/` first, and what was done ("" when
+    nothing): results are written to submissions/, and mixing a student's
+    upload with their graded files would leave neither folder readable.
+    A folder already holding results is left alone."""
+    scan = request.scan
+    try:
+        is_results_folder = scan.resolve() == request.submissions_dir.resolve()
+    except OSError:
+        return request, ""
+    if not (is_results_folder and scan.is_dir() and request.canvas_download):
+        return request, ""
+    if any(scan.rglob("*.submission.md")):
+        return request, ""
+    target = request.output_dir / CANVAS_DOWNLOAD_DIRNAME
+    if target.exists():
+        return request, ""
+    scan.rename(target)
+    return (
+        replace(request, scan=target),
+        f"Moved the Canvas download from {scan.name}/ to {target.name}/, "
+        f"because Opengrader writes its results to {scan.name}/.",
     )
 
 
@@ -1231,13 +1496,43 @@ def _run_extract(
         outputs=outputs,
         duration_seconds=duration,
     )
+    message, detail = f"{len(outputs)} submission(s) ready to grade", ""
+    handwritten = freeform_summary(outputs)
+    if handwritten:
+        message += f"; {handwritten[0]}"
+        detail = handwritten[1]
     return StageOutcome(
         stage=plan.stage,
         status=StageStatus.RAN,
-        message=f"{len(outputs)} submission(s) ready to grade",
+        message=message,
+        detail=detail,
         duration_seconds=duration,
         outputs=tuple(str(path) for path in outputs),
     )
+
+
+def freeform_summary(submission_files: Sequence[Path]) -> tuple[str, str] | None:
+    """What the reader of papers written from scratch did, for a teacher:
+    a clause for the stage's message and one line per paper to check."""
+    from opengrader.core.pages.freeform import read_regions
+
+    total = 0
+    to_check: list[str] = []
+    for path in submission_files:
+        regions = read_regions(path.parent)
+        if regions is None:
+            continue
+        total += 1
+        guessed = [key for key, item in regions["questions"].items() if not item.get("found")]
+        if guessed:
+            to_check.append(f"{path.parent.name}: check {', '.join(guessed)} (number not found)")
+    if not total:
+        return None
+    clause = (
+        f"{total} handwritten on plain paper, cut at the numbers written beside the answers"
+        + (f" — {len(to_check)} need a look where a number was not found" if to_check else "")
+    )
+    return clause, "\n".join(to_check)
 
 
 def _answer_key_gate(

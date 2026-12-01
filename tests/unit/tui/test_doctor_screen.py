@@ -338,3 +338,83 @@ def test_closing_the_check_stops_a_running_install(
         asyncio.run(run())
     finally:
         release.set()
+
+
+# --- Set up Homebrew… ---------------------------------------------------------
+
+
+def _setup_button(screen: DoctorScreen) -> Button:
+    return screen.query_one("#doctor-setup-homebrew", Button)
+
+
+@pytest.mark.parametrize(
+    ("platform", "brew", "shown"),
+    [
+        ("darwin", None, True),
+        ("darwin", "/opt/homebrew/bin/brew", False),
+        ("linux", None, False),
+    ],
+)
+def test_set_up_homebrew_is_offered_only_on_a_mac_without_it(
+    monkeypatch: pytest.MonkeyPatch, platform: str, brew: str | None, shown: bool
+) -> None:
+    _stub_engine(monkeypatch, _ready_report())
+    monkeypatch.setattr(doctor_screen, "find_homebrew", lambda: brew)
+    monkeypatch.setattr(doctor_screen.sys, "platform", platform)
+
+    async def run() -> None:
+        screen = DoctorScreen()
+        app = _Host(screen)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await _settle(pilot, lambda: "Python" in _log_text(screen))
+            assert _setup_button(screen).display is shown
+
+    asyncio.run(run())
+
+
+def test_missing_tesseract_without_homebrew_points_at_the_setup_button(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_engine(monkeypatch, _missing_tesseract_report())
+    monkeypatch.setattr(doctor_screen.sys, "platform", "darwin")
+
+    async def run() -> None:
+        screen = DoctorScreen()
+        app = _Host(screen)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await _settle(pilot, lambda: "Tesseract" in _log_text(screen))
+            assert "Press Set up Homebrew… below" in _log_words(screen)
+            assert _setup_button(screen).display is True
+
+    asyncio.run(run())
+
+
+def test_set_up_homebrew_opens_the_explanation_and_reports_the_hand_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from opengrader.tui.ui.screens import homebrew_setup_screen
+    from opengrader.tui.ui.screens.homebrew_setup_screen import HomebrewSetupScreen
+
+    _stub_engine(monkeypatch, _ready_report())
+    monkeypatch.setattr(doctor_screen.sys, "platform", "darwin")
+    opened: list[bool] = []
+    monkeypatch.setattr(
+        homebrew_setup_screen, "open_installer_in_terminal", lambda: opened.append(True)
+    )
+
+    async def run() -> None:
+        screen = DoctorScreen()
+        app = _Host(screen)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await _settle(pilot, lambda: _setup_button(screen).display)
+            await pilot.click("#doctor-setup-homebrew")
+            await _settle(pilot, lambda: isinstance(app.screen, HomebrewSetupScreen))
+            assert isinstance(app.screen, HomebrewSetupScreen)
+            assert opened == []
+
+            await pilot.click("#homebrew-open")
+            await _settle(pilot, lambda: app.screen is screen)
+            assert opened == [True]
+            assert "Terminal is open with Homebrew's installer" in _log_words(screen)
+
+    asyncio.run(run())

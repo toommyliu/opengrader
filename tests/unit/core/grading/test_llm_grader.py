@@ -377,3 +377,30 @@ def test_a_tag_never_carries_both_review_states() -> None:
     tag = parse_ai_analysis(overridden)
     assert tag is not None
     assert (tag.confirmed, tag.overridden) == (False, True)
+
+
+def test_scrub_changes_only_the_prompt_the_model_sees() -> None:
+    from opengrader.core.identity_scrub import IdentityScrubber
+
+    seen: list[str] = []
+
+    def generate(prompt: str) -> str:
+        seen.append(prompt)
+        return json.dumps({"rubric_labels": ["Correct"], "confidence": 0.9})
+
+    response = "I am Ada Lovelace 424242, ask Sam Lee 777001"
+    scrubber = IdentityScrubber([("Sam Lee", "777001")])
+    suggest_free_response_grade(
+        prompt="Q",
+        expected_answers=[],
+        response_text=response,
+        rubric_options=DEDUCTION_RUBRIC,
+        possible_points=5.0,
+        generate=generate,
+        scrub=scrubber.for_students([("Ada Lovelace", "424242")]),
+    )
+    prompt = seen[0]
+    for leaked in ("Ada", "Lovelace", "424242", "Sam Lee", "777001"):
+        assert leaked not in prompt
+    assert "[name removed]" in prompt and "[id removed]" in prompt
+    assert response == "I am Ada Lovelace 424242, ask Sam Lee 777001"  # caller's text

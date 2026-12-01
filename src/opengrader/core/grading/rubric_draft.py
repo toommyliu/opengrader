@@ -9,6 +9,7 @@ from opengrader.core.grading.llm_grader import (
     _RESPONSE_CLOSE,
     _RESPONSE_OPEN,
     GenerateFn,
+    ScrubFn,
     _fence_student_response,
 )
 from opengrader.core.llm import parse_json_object
@@ -118,7 +119,11 @@ def sample_answers(
     return tuple(samples)
 
 
-def build_rubric_draft_prompt(request: RubricDraftRequest) -> str:
+def build_rubric_draft_prompt(
+    request: RubricDraftRequest, *, scrub: ScrubFn | None = None
+) -> str:
+    """`scrub` removes student names and IDs from each sample answer in the
+    prompt (many students' answers go in one call; see `core/identity_scrub`)."""
     points = request.possible_points
     lines = [
         "You are helping an instructor draft partial-credit rubric items for one "
@@ -142,7 +147,9 @@ def build_rubric_draft_prompt(request: RubricDraftRequest) -> str:
     for index, sample in enumerate(request.samples, start=1):
         noun = "student" if sample.count == 1 else "students"
         lines.append(f"Answer {index} (given by {sample.count} {noun}):")
-        lines.append(_fence_student_response(sample.text))
+        lines.append(
+            _fence_student_response(scrub(sample.text) if scrub is not None else sample.text)
+        )
     lines.extend(
         [
             "",
@@ -326,11 +333,13 @@ def parse_rubric_draft(raw: str, request: RubricDraftRequest) -> RubricDraft | N
 
 
 def draft_rubric(
-    request: RubricDraftRequest, *, generate: GenerateFn
+    request: RubricDraftRequest, *, generate: GenerateFn, scrub: ScrubFn | None = None
 ) -> RubricDraft | None:
     if not request.samples:
         return None
-    return parse_rubric_draft(generate(build_rubric_draft_prompt(request)), request)
+    return parse_rubric_draft(
+        generate(build_rubric_draft_prompt(request, scrub=scrub)), request
+    )
 
 
 def render_rubric_markdown(options: Sequence[QARubricFlatOption]) -> str:

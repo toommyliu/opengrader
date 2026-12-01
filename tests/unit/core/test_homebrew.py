@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -122,3 +124,78 @@ def test_a_failed_install_raises_with_the_last_output_and_leaves_path_alone(
 def test_a_brew_that_cannot_start_is_reported_not_raised_raw(tmp_path: Path) -> None:
     with pytest.raises(HomebrewError, match="could not start"):
         brew_install(str(tmp_path / "missing" / "brew"), ["tesseract"])
+
+
+# --- Set up Homebrew: the Terminal hand-off ---------------------------------
+
+
+@needs_shell
+def test_the_version_is_the_first_line_of_brew_version(tmp_path: Path) -> None:
+    brew = _fake_brew(tmp_path / "bin", 'echo "Homebrew 4.4.1"\necho "more"')
+
+    assert homebrew.homebrew_version(brew) == "Homebrew 4.4.1"
+
+
+@needs_shell
+def test_a_brew_that_fails_has_no_version(tmp_path: Path) -> None:
+    brew = _fake_brew(tmp_path / "bin", "exit 3")
+
+    assert homebrew.homebrew_version(brew) is None
+    assert homebrew.homebrew_version(str(tmp_path / "nowhere" / "brew")) is None
+
+
+def test_the_installer_script_runs_the_official_command_and_says_what_next() -> None:
+    script = homebrew.installer_script()
+
+    assert script.startswith("#!/bin/bash\n")
+    assert homebrew.HOMEBREW_INSTALL_COMMAND in script.splitlines()
+    assert "raw.githubusercontent.com/Homebrew/install/HEAD/install.sh" in script
+    assert "press Run checks" in script
+    assert 'rm -f "$0"' in script
+
+
+def _completed(returncode: int, stderr: str = "") -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(args=[], returncode=returncode, stdout="", stderr=stderr)
+
+
+def test_terminal_is_opened_on_the_installer_script(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(homebrew.sys, "platform", "darwin")
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **kwargs):  # noqa: ANN001, ANN003
+        calls.append(list(argv))
+        return _completed(0)
+
+    script = homebrew.open_installer_in_terminal(run=fake_run)
+
+    assert calls == [["open", "-a", "Terminal", str(script)]]
+    assert script.parent == tmp_path
+    assert script.suffix == ".command"
+    assert script.read_text(encoding="utf-8") == homebrew.installer_script()
+    assert os.access(script, os.X_OK)
+
+
+def test_terminal_that_will_not_open_raises_and_leaves_no_script(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(homebrew.sys, "platform", "darwin")
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+
+    with pytest.raises(HomebrewError, match="Unable to find application"):
+        homebrew.open_installer_in_terminal(
+            run=lambda argv, **kwargs: _completed(1, "Unable to find application named 'Terminal'")
+        )
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_homebrew_is_only_set_up_from_a_mac(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(homebrew.sys, "platform", "linux")
+
+    def never(*args, **kwargs):  # noqa: ANN002, ANN003
+        raise AssertionError("nothing may be opened off a Mac")
+
+    with pytest.raises(HomebrewError, match="only on a Mac"):
+        homebrew.open_installer_in_terminal(run=never)

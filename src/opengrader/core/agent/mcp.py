@@ -30,7 +30,7 @@ from typing import IO, Any
 
 from opengrader.core.qa_file.check import check_answer_key
 
-from .common import AgentError, guide_text, packet_qa_path, read_marker, self_argv
+from .common import KIND_GRADING, KIND_LAYOUT, AgentError, guide_text, packet_qa_path, read_marker, self_argv
 from .suggestions import SUGGESTION_KINDS, list_suggestions, suggest
 from .tasks import load_tasks, packet_status, record_grade, record_transcription
 
@@ -135,10 +135,60 @@ TOOLS: tuple[dict, ...] = (
 )
 
 
+# A layout folder (`layout.py`) has no student work and no grades: the tools
+# below are all it offers, plus the one "set" tool of its own purpose.
+LAYOUT_TOOLS: tuple[dict, ...] = (
+    _tool("layout_show", "The task (pages, questions, Opengrader's draft) and your current proposal.", {}),
+    _tool(
+        "layout_page",
+        "Look at one page picture of this folder, by the file name layout_show lists "
+        "(for example template-p1.png or P03-p2.png, or proposal-p1.png / proposal-P03-p2.png after "
+        "layout_preview).",
+        {"page": {"type": "string", "description": "A file name from layout_show, e.g. template-p1.png."}},
+        ("page",),
+    ),
+    _tool("layout_check", "What is still wrong with your proposal (errors) or odd about it (warnings).", {}),
+    _tool(
+        "layout_preview",
+        "Draw your current proposal on the pages; then look at the result with layout_page "
+        "(the file names come back).",
+        {},
+    ),
+)
+
+LAYOUT_INSTRUCTIONS = (
+    "You are helping a teacher with where things are on a page, using Opengrader. You only "
+    "propose: the teacher reviews and applies it.\n"
+    "1. Call layout_show for the task, then look at every page with layout_page.\n"
+    "2. Fix what is wrong with the purpose's own tool: layout_region draws one answer box on a "
+    "blank assignment (box is x0,y0,x1,y1 as fractions 0 to 1 of the page picture, top-left "
+    "origin); layout_cut places one answer on one paper (pages like 2:0.40-0.85, fractions of "
+    "the way down the page); layout_split marks the scan pages where each student's paper starts "
+    "(starts like [1, 7, 13, 19]; a page you cannot see was withheld, so leave it to the teacher).\n"
+    "3. Call layout_preview and look at the result with layout_page, then layout_check and fix "
+    "every error.\n"
+    "4. Do not guess: leave what you cannot tell and say so in a short summary for the teacher."
+)
+
+
+def tools_for(packet: Path) -> tuple[dict, ...]:
+    """The tools this folder offers: grading ones for a grading packet, layout
+    ones (and its own purpose's) for a layout folder."""
+    marker = read_marker(packet)
+    if str(marker.get("kind", KIND_GRADING)) != KIND_LAYOUT:
+        return TOOLS
+    from .layout import get_purpose
+
+    purpose = get_purpose(str(marker.get("purpose", "")))
+    return LAYOUT_TOOLS + ((purpose.mcp_tool,) if purpose.mcp_tool else ())
+
+
 class McpServer:
     def __init__(self, packet: Path) -> None:
         self.packet = packet
         self.client = ""
+        self.kind = str(read_marker(packet).get("kind", KIND_GRADING))
+        self.tools = tools_for(packet)
         self._handlers: dict[str, Callable[[Mapping[str, Any]], dict]] = {
             "status": self._status,
             "list_tasks": self._list_tasks,
@@ -149,6 +199,19 @@ class McpServer:
             "suggest_fix": self._suggest,
             "list_suggestions": self._list_suggestions,
         }
+        if self.kind == KIND_LAYOUT:
+            from .layout import get_purpose
+
+            purpose = get_purpose(str(read_marker(packet).get("purpose", "")))
+            self._handlers = {
+                "layout_show": self._layout_show,
+                "layout_page": self._layout_page,
+                "layout_check": self._layout_check,
+                "layout_preview": self._layout_preview,
+            }
+            if purpose.mcp_tool and purpose.mcp_call:
+                call = purpose.mcp_call
+                self._handlers[str(purpose.mcp_tool["name"])] = lambda args: _json_content(call(self.packet, args))
 
     # -- JSON-RPC -------------------------------------------------------------
 
@@ -171,7 +234,7 @@ class McpServer:
             if method == "ping":
                 return _result(request_id, {})
             if method == "tools/list":
-                return _result(request_id, {"tools": list(TOOLS)})
+                return _result(request_id, {"tools": list(self.tools)})
             if method == "tools/call":
                 return self._call(request_id, params)
             return _error(request_id, _METHOD_NOT_FOUND, f"no method {method}")
@@ -187,7 +250,7 @@ class McpServer:
             "protocolVersion": version,
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": {"name": SERVER_NAME, "version": _package_version()},
-            "instructions": guide_text("agent-mcp.md"),
+            "instructions": LAYOUT_INSTRUCTIONS if self.kind == KIND_LAYOUT else guide_text("agent-mcp.md"),
         }
 
     def _call(self, request_id: object, params: Mapping[str, Any]) -> dict:
@@ -205,6 +268,36 @@ class McpServer:
             return _result(request_id, {"content": [_text(str(exc))], "isError": True})
 
     # -- tools ----------------------------------------------------------------
+
+    def _layout_show(self, _args: Mapping[str, Any]) -> dict:
+        from .layout import layout_images, layout_summary
+
+        summary = layout_summary(self.packet)
+        summary["images"] = layout_images(self.packet)
+        return _json_content(summary)
+
+    def _layout_page(self, args: Mapping[str, Any]) -> dict:
+        from .layout import layout_image
+
+        image = layout_image(self.packet, str(args["page"]))
+        mime = _IMAGE_TYPES.get(image.suffix.lower(), "image/png")
+        return {
+            "content": [
+                _text(image.name),
+                {"type": "image", "data": base64.b64encode(image.read_bytes()).decode("ascii"), "mimeType": mime},
+            ],
+            "isError": False,
+        }
+
+    def _layout_check(self, _args: Mapping[str, Any]) -> dict:
+        from .layout import check_proposal
+
+        return _json_content(check_proposal(self.packet).to_json())
+
+    def _layout_preview(self, _args: Mapping[str, Any]) -> dict:
+        from .layout import layout_preview
+
+        return _json_content({"images": [path.name for path in layout_preview(self.packet)]})
 
     def _status(self, _args: Mapping[str, Any]) -> dict:
         status = packet_status(self.packet)
@@ -322,8 +415,8 @@ def _error(request_id: object, code: int, message: str) -> dict:
 
 def serve(packet: Path, stdin: IO[str] | None = None, stdout: IO[str] | None = None) -> None:
     """Answer MCP messages on stdin until it closes."""
-    if str(read_marker(packet).get("kind", "grading")) != "grading":
-        raise AgentError(f"{packet} is not a grading packet")
+    if str(read_marker(packet).get("kind", KIND_GRADING)) not in (KIND_GRADING, KIND_LAYOUT):
+        raise AgentError(f"{packet} is not a grading packet or a layout folder")
     server = McpServer(packet)
     source = stdin if stdin is not None else sys.stdin
     sink = stdout if stdout is not None else sys.stdout
@@ -370,6 +463,8 @@ def client_instructions(packet: Path) -> str:
             "Other MCP apps (ChatGPT, Cursor, …): add a local (stdio) server with this command:",
             f"  {command_line}",
             "",
-            "Through MCP the assistant has no file access: it can only call the grading tools for this copy.",
+            "Through MCP the assistant has no file access: it can only call the "
+            + ("layout tools" if read_marker(packet).get("kind") == KIND_LAYOUT else "grading tools")
+            + " for this copy.",
         ]
     )

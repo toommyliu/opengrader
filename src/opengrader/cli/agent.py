@@ -39,7 +39,7 @@ from opengrader.core.agent import (
     suggest,
     use_key,
 )
-from opengrader.core.agent.common import KIND_ANSWER_KEY
+from opengrader.core.agent.common import KIND_ANSWER_KEY, KIND_LAYOUT
 from opengrader.core.handoff.packet import PacketError
 
 EPILOG = """\
@@ -73,6 +73,11 @@ Writing the answer key (no student data involved):
   opengrader agent use-key --folder class-ai-answer-key --to class/qa.md
 
 \b
+Answer boxes on a blank assignment (no student data involved):
+  opengrader agent layout prepare --regions class [--template blank.pdf]
+  opengrader agent layout review <folder>      # then: use <folder>, or delete <folder>
+
+\b
 What the assistant should know: opengrader ai-readme
 """
 
@@ -95,6 +100,16 @@ _KEY_FILE_HELP = (
     "With --workspace: also write the change into the assignment's qa.md file (update), or "
     "store it only in the workspace (leave). Required when the assignment has such a file."
 )
+
+
+def _packet_kind(packet: Path) -> str:
+    """What kind of folder `packet` is (a grading packet or a layout folder), for the MCP commands."""
+    from opengrader.core.agent.common import read_marker
+
+    try:
+        return "layout" if read_marker(packet).get("kind") == KIND_LAYOUT else "grading"
+    except (OSError, ValueError):
+        return "grading"
 
 
 def _workspace_target(raw_workspace: str, raw_assignment: str) -> tuple[Path, str]:
@@ -219,12 +234,8 @@ def prepare_command(
     if no_crop_check:
         print("  Answer images were NOT checked for names or IDs.")
     else:
-        print(f"  Checked {packet.images_checked} answer image(s) for the student's name or ID with Tesseract.")
-        if packet.images_withheld:
-            print(
-                f"  {packet.images_withheld} image(s) may show one (or could not be read) and stayed "
-                "here: grade those answers yourself."
-            )
+        for line in packet.image_summary():
+            print(f"  {line}")
     if packet.scrubbed:
         print(f"  Removed a name or ID from {packet.scrubbed} answer(s) or comment(s).")
     if packet.unknown_version:
@@ -283,6 +294,11 @@ def _describe(task: AgentTask) -> str:
         lines.append(f"  Image: withheld (it may show the student's {task.image_withheld}); leave it unless the text is enough")
     else:
         lines.append(f"  Image: {task.response_image or '(none)'}")
+        if task.image_painted:
+            lines.append(
+                f"  ({task.image_painted} black box(es) hide a name or ID; grade what is visible, and tell "
+                "the teacher if one seems to cover the answer)"
+            )
     lines.append(f"  Read ({task.read_by or 'not read'}): {task.response_text or '(empty)'}")
     if task.status != "ungraded":
         lines.append(f"  Now: {task.points:g} — {', '.join(task.rubric_labels)}")
@@ -726,6 +742,231 @@ def use_key_command(
         print(f"  warning: {warning}")
 
 
+# -- layout folders: where things are on a page -------------------------------
+#
+# One folder shape for several jobs (`core/agent/layout.py`). The teacher's
+# commands are generic; each job adds its own assistant command (regions:
+# `region`) through `Purpose.cli_command`, loaded the first time one is asked
+# for so startup does not import the PDF libraries.
+
+
+class _LayoutGroup(Group):
+    _loaded = False
+
+    def _load(self) -> None:
+        if self._loaded:
+            return
+        self._loaded = True
+        from opengrader.core.agent.layout import purposes
+
+        for purpose in purposes().values():
+            if purpose.cli_command is not None:
+                made = purpose.cli_command()
+                self.commands.setdefault(made.name, made)
+
+    def list_commands(self, ctx: click.Context) -> list[str]:
+        self._load()
+        return super().list_commands(ctx)
+
+    def get_command(self, ctx: click.Context, cmd_name: str):  # noqa: ANN201
+        found = super().get_command(ctx, cmd_name)
+        if found is None:
+            self._load()
+            found = super().get_command(ctx, cmd_name)
+        return found
+
+    def format_commands(self, ctx: click.Context, formatter: click.HelpFormatter) -> None:
+        self._load()
+        super().format_commands(ctx, formatter)
+
+
+@command.group("layout", cls=_LayoutGroup, context_settings=CONTEXT_SETTINGS)
+def layout_group() -> None:
+    """Have your assistant help with where things are on a page (answer boxes, ...).
+
+    The teacher runs prepare, review, use and delete; the assistant works
+    inside the folder `prepare` makes (it holds no student work for the
+    answer boxes) and only proposes. Nothing changes in the class until you
+    run `use`.
+    """
+
+
+def _print_validation(result) -> None:  # noqa: ANN001
+    for line in result.errors:
+        print(f"  error: {line}")
+    for line in result.warnings:
+        print(f"  warning: {line}")
+
+
+def _layout_folder() -> Path:
+    return _packet(KIND_LAYOUT)
+
+
+def _page_progress(done: int, total: int) -> None:
+    """Pages read so far, on one line (a split folder reads every page of the scan)."""
+    print(f"\r  checking pages: {done}/{total}", end="" if done < total else "\n", file=sys.stderr, flush=True)
+
+
+@layout_group.command("prepare")
+@click.argument("class_folder", type=click.Path())
+@click.option("--regions", "purpose", flag_value="regions", help="Answer boxes on a blank assignment Opengrader did not print.")
+@click.option("--split", "purpose", flag_value="split", help="Where each paper starts in the scan.")
+@click.option("--cuts", "purpose", flag_value="cuts", help="Papers whose answers were cut by guessing.")
+@click.option("--output", "raw_output", default="", help="Make the folder inside this directory instead of beside the class folder.")
+@click.option("--template", "raw_template", default="", help="With --regions: the blank assignment PDF (default: the one in the class folder).")
+@click.option("--force", is_flag=True, help="With --regions: also for an assignment Opengrader printed.")
+@click.option("--question", "raw_question", default="", help="With --cuts: only this question, e.g. q3.")
+@click.option("--paper", "raw_paper", default="", help="With --cuts: only this paper (its submission file's name without .submission.md).")
+@click.option("--section", "raw_section", default="", help="With --split and one scan per class section: which section's scan.")
+def layout_prepare_command(
+    class_folder: str,
+    purpose: str | None,
+    raw_output: str,
+    raw_template: str,
+    force: bool,
+    raw_question: str,
+    raw_paper: str,
+    raw_section: str,
+) -> None:
+    """Make a folder for your assistant, beside the class folder."""
+    from opengrader.core.agent.layout import prepare_layout_folder
+
+    if not purpose:
+        _fail("say which job: --regions, --split or --cuts")
+    try:
+        made = prepare_layout_folder(
+            purpose,
+            class_folder,
+            output=raw_output or None,
+            template=raw_template or None,
+            force=force,
+            question=raw_question or None,
+            paper=raw_paper or None,
+            section=raw_section or None,
+            on_progress=_page_progress if purpose == "split" else None,
+        )
+    except (AgentError, OSError, NotADirectoryError) as exc:
+        _fail(str(exc))
+    print(f"Made {made.path}")
+    # What was hidden or left out is for the teacher (it names papers), so it is
+    # kept in the class folder's record and shown here, never in the folder.
+    from opengrader.core.agent.layout import find_class_folder, teacher_record
+
+    for note in teacher_record(find_class_folder(made.path, class_folder), made.folder_id).get("teacher_notes", []):
+        print(f"  {note}")
+    print("Start your AI assistant inside it and ask it to do what AGENTS.md says. It only proposes; nothing in your class changes yet.")
+    print(
+        f"  opengrader agent mcp-config --packet {shlex.quote(str(made.path))}   # for an assistant without a shell\n"
+        f"  opengrader agent layout review {shlex.quote(str(made.path))}   # when it is done"
+    )
+
+
+@layout_group.command("review")
+@click.argument("folder", type=click.Path())
+@click.option("--class-folder", "raw_class", default="", help="The class this folder was made for (found by its name otherwise).")
+def layout_review_command(folder: str, raw_class: str) -> None:
+    """What the assistant's proposal would change, in plain words."""
+    from opengrader.core.agent.layout import review_layout
+
+    try:
+        review = review_layout(folder, raw_class or None)
+    except AgentError as exc:
+        _fail(str(exc))
+    for line in review.lines:
+        print(line)
+    _print_validation(review.validation)
+    for line in review.validation.notes:
+        print(f"  note: {line}")
+    if review.validation.ok:
+        print(f"To apply it: opengrader agent layout use {shlex.quote(folder)}")
+    else:
+        print("It cannot be used yet: the errors above need fixing first.")
+
+
+@layout_group.command("use")
+@click.argument("folder", type=click.Path())
+@click.option("--class-folder", "raw_class", default="", help="The class this folder was made for (found by its name otherwise).")
+@click.option("--replace", is_flag=True, help="Replace a file already there that this folder did not write.")
+@click.option("--keep", is_flag=True, help="Keep the folder, e.g. to look at it again; delete it later with `agent layout delete`.")
+def layout_use_command(folder: str, raw_class: str, replace: bool, keep: bool) -> None:
+    """Check the proposal again and apply it to the class (then the folder is deleted)."""
+    from opengrader.core.agent.layout import use_layout
+
+    try:
+        result = use_layout(folder, raw_class or None, replace=replace, keep=keep)
+    except AgentError as exc:
+        _fail(str(exc))
+    print(result.message)
+
+
+@layout_group.command("delete")
+@click.argument("folder", type=click.Path())
+@click.option("--class-folder", "raw_class", default="", help="The class this folder was made for (found by its name otherwise).")
+def layout_delete_command(folder: str, raw_class: str) -> None:
+    """Remove a folder this class made."""
+    from opengrader.core.agent.layout import delete_layout_folder, find_class_folder
+
+    try:
+        klass = find_class_folder(folder, raw_class or None)
+        delete_layout_folder(folder, klass)
+    except AgentError as exc:
+        _fail(str(exc))
+    print(f"Deleted {folder}.")
+
+
+@layout_group.command("show")
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output.")
+def layout_show_command(as_json: bool) -> None:
+    """The task and the current proposal."""
+    from opengrader.core.agent.layout import layout_images, layout_summary
+
+    folder = _layout_folder()
+    try:
+        summary = layout_summary(folder)
+        images = layout_images(folder)
+    except AgentError as exc:
+        _fail(str(exc))
+    if as_json:
+        print(json.dumps({**summary, "images": images}, indent=2, ensure_ascii=False))
+        return
+    print(f"Job: {summary['purpose']}")
+    print("Pictures to look at (in pages/): " + ", ".join(images))
+    print("\nTask (layout.json):")
+    print(json.dumps(summary["layout"], indent=2, ensure_ascii=False))
+    print("\nYour proposal so far (proposal.json):")
+    print(json.dumps(summary["proposal"], indent=2, ensure_ascii=False))
+
+
+@layout_group.command("check")
+def layout_check_command() -> None:
+    """What is still wrong with the proposal."""
+    from opengrader.core.agent.layout import check_proposal
+
+    try:
+        result = check_proposal(_layout_folder())
+    except AgentError as exc:
+        _fail(str(exc))
+    if not result.errors and not result.warnings:
+        print("No problems found.")
+    _print_validation(result)
+    if result.errors:
+        sys.exit(1)
+
+
+@layout_group.command("preview")
+def layout_preview_command() -> None:
+    """Draw the proposal on the pages, to look at (pages/proposal-p<N>.png)."""
+    from opengrader.core.agent.layout import layout_preview
+
+    try:
+        written = layout_preview(_layout_folder())
+    except AgentError as exc:
+        _fail(str(exc))
+    print("Drew your proposal on:")
+    for path in written:
+        print(f"  pages/{path.name}")
+
+
 # -- assistants without a shell -----------------------------------------------
 
 
@@ -735,7 +976,7 @@ def mcp_command(raw_packet: str) -> None:
     """Serve one copy over MCP on stdin/stdout (started by the assistant app)."""
     packet = Path(raw_packet).expanduser().resolve()
     try:
-        find_packet_root(packet)
+        find_packet_root(packet, kind=_packet_kind(packet))
         serve(packet)
     except AgentError as exc:
         _fail(str(exc))
@@ -747,7 +988,7 @@ def mcp_config_command(raw_packet: str) -> None:
     """What to paste into Claude Desktop, ChatGPT or another MCP app to give it one copy."""
     packet = Path(raw_packet).expanduser().resolve()
     try:
-        find_packet_root(packet)
+        find_packet_root(packet, kind=_packet_kind(packet))
     except AgentError as exc:
         _fail(str(exc))
     print(client_instructions(packet))
@@ -757,13 +998,26 @@ def mcp_config_command(raw_packet: str) -> None:
 @click.option("--local", "which", flag_value="local-llm.md", help="How to set up a local model (Ollama) by hand.")
 @click.option("--packet", "which", flag_value="agent-packet.md", help="The instructions put in every assistant packet.")
 @click.option("--format", "which", flag_value="qa-format.md", help="The answer-key (qa.md) format.")
-def ai_readme_command(which: str | None) -> None:
+@click.option(
+    "--layout",
+    "layout",
+    is_flag=False,
+    flag_value="regions",
+    default=None,
+    type=click.Choice(["regions", "split", "cuts", "all"]),
+    help="A layout job's instructions: regions (answer boxes; the default), split (where each paper starts), cuts (where answers are), or all.",
+)
+def ai_readme_command(which: str | None, layout: str | None) -> None:
     """What an AI assistant needs to know to use Opengrader safely.
 
     Give it to your assistant (Claude, ChatGPT, Codex, …), or read it yourself.
     """
     from opengrader.core.agent import guide_text
 
+    if layout:
+        names = ["regions", "split", "cuts"] if layout == "all" else [layout]
+        print("\n\n".join(guide_text(f"agent-layout-{name}.md").rstrip("\n") for name in names))
+        return
     print(guide_text(which or "ai.md"), end="")
 
 

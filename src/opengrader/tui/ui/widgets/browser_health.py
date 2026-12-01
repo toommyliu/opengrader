@@ -6,7 +6,10 @@ This widget answers that: is Node.js here, is npm here, and is the built
 bundle (`web/dist/`) the one the current sources would produce, or one built
 before they last changed (`core/browser_app.web_dist_state`). When a tool is
 missing on a Mac that has Homebrew, it also offers to install it
-(`browser_app.install_tools`) — nothing is installed without that press.
+(`browser_app.install_tools`) — nothing is installed without that press. On a
+Mac without Homebrew it offers *Set up Homebrew…* instead, the same dialog as
+Check this computer's (`HomebrewSetupScreen`): it explains Homebrew and can
+open Terminal on its installer; *Check again* afterwards finds it.
 A failed install or build stays written in the panel until the next attempt:
 a notification is gone before a Homebrew error can be read.
 
@@ -42,8 +45,14 @@ INSTALL_OFFER = (
     "Install Node.js below."
 )
 HOMEBREW_HINT = (
-    f"With Homebrew ({homebrew.HOMEBREW_URL}) on this Mac, an Install button "
-    "appears here after Check again."
+    f"Homebrew ({homebrew.HOMEBREW_URL}), which can install Node.js for you, "
+    "is not on this Mac. Press Set up Homebrew… below (it is also in Check "
+    "this computer); once it is installed, press Check again and an Install "
+    "Node.js button appears here."
+)
+HOMEBREW_HANDOFF = (
+    "Terminal is open with Homebrew's installer. When it says Homebrew is "
+    "installed, press Check again."
 )
 
 
@@ -121,6 +130,9 @@ class BrowserHealth(Vertical):
         super().__init__(**kwargs)
         self._busy = False
         self._brew: str | None = None
+        self._snapshot: _Snapshot | None = None
+        # Set once the user opened Homebrew's installer from here.
+        self._homebrew_handed_off = False
         self._install_process: subprocess.Popen[str] | None = None
 
     def compose(self) -> ComposeResult:
@@ -153,6 +165,14 @@ class BrowserHealth(Vertical):
             )
             install.display = False
             yield install
+            setup_brew = Button(
+                "Set up Homebrew…",
+                id="browser-setup-homebrew",
+                classes=button_roles.OPEN,
+                compact=True,
+            )
+            setup_brew.display = False
+            yield setup_brew
 
     def on_mount(self) -> None:
         # Composed hidden or shown per the saved preference (see setup_screen);
@@ -191,6 +211,7 @@ class BrowserHealth(Vertical):
         self._apply_snapshot(snapshot)
 
     def _apply_snapshot(self, snapshot: _Snapshot) -> None:
+        self._snapshot = snapshot
         lines = [
             _tool_line("Node.js", snapshot.tools.node),
             _tool_line("npm", snapshot.tools.npm),
@@ -203,6 +224,8 @@ class BrowserHealth(Vertical):
             lines.append(INSTALL_HINT)
             if sys.platform == "darwin":
                 lines.append(HOMEBREW_HINT)
+                if self._homebrew_handed_off:
+                    lines.append(HOMEBREW_HANDOFF)
         lines.append(_build_line(snapshot.dist_state))
         self.query_one("#browser-health-rows", Static).update("\n".join(lines))
 
@@ -216,6 +239,30 @@ class BrowserHealth(Vertical):
         install_button = self.query_one("#browser-install-tools", Button)
         install_button.display = bool(self._brew)
         install_button.disabled = False
+        self.query_one("#browser-setup-homebrew", Button).display = (
+            missing and snapshot.brew is None and sys.platform == "darwin"
+        )
+
+    # -- set up Homebrew ----------------------------------------------------
+
+    @on(Button.Pressed, "#browser-setup-homebrew")
+    def _on_setup_homebrew_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        # Here, not at the top: `screens` imports `setup_screen`, which imports
+        # this widget.
+        from opengrader.tui.ui.screens.homebrew_setup_screen import (
+            HomebrewSetupScreen,
+        )
+
+        self.app.push_screen(HomebrewSetupScreen(), self._homebrew_setup_closed)
+
+    def _homebrew_setup_closed(self, opened: bool | None) -> None:
+        if not opened or not self.is_attached:
+            return
+        self._homebrew_handed_off = True
+        if self._snapshot is not None:
+            self._apply_snapshot(self._snapshot)
+        self.app.notify("Terminal opened — press Check again when Homebrew is done.")
 
     # -- install Node.js --------------------------------------------
 

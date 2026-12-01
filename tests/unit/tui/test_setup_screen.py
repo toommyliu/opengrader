@@ -39,13 +39,13 @@ def test_setup_scroll_reaches_the_very_last_section() -> None:
 def test_every_tools_page_button_is_coloured_by_what_it_does() -> None:
     """Green starts work, blue opens a screen, purple is the browser app.
 
-    Every button on the Tools page has a role, except the two that should not
-    stand out: Stop server stays red, and Preview stays grey beside Run
-    Pipeline. A new button added without a role fails here, so its colour is a
+    Every button on the Tools page has a role, except the three that should
+    not stand out: Stop server stays red, Preview stays grey beside Run
+    Pipeline, and Copy link stays grey in the About card. A new button added without a role fails here, so its colour is a
     decision, not an accident.
     """
     roles = (button_roles.LAUNCH, button_roles.OPEN, button_roles.BROWSER)
-    unroled = {"browser-stop", "pipe-preview"}
+    unroled = {"browser-stop", "pipe-preview", "setup-repo-copy"}
 
     async def run() -> None:
         app = TuiApp(default_image_path=DEFAULT_IMAGE_PATH)
@@ -140,6 +140,7 @@ def test_the_screens_the_tools_page_opens_have_outline_buttons() -> None:
         "format_guide": ["FormatGuideScreen"],
         "grade_without_ai": ["GradeWithoutAIScreen"],
         "handoff": ["GraderPacketScreen", "MergeScreen"],
+        "homebrew_setup": ["HomebrewSetupScreen"],
         "llm_eval": ["LlmEvalScreen"],
         "page_order": ["PageOrderScreen"],
         "path_picker": ["PathPickerScreen"],
@@ -2859,3 +2860,105 @@ def test_choosing_the_assistant_before_a_run_opens_its_copy_screen_when_it_finis
     assert saved == "assistant"
     assert events == ["grading", "assistant", "grading", "assistant", "assistant"]
     assert not asked_again
+
+
+def test_about_card_is_last_and_shows_the_repository_address() -> None:
+    from opengrader import REPOSITORY_URL
+
+    async def run() -> None:
+        app = TuiApp(default_image_path=DEFAULT_IMAGE_PATH)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            content = app.query_one("#setup-content")
+            assert content.children[-1].id == "section-about"
+            assert not app.query("#setup-hero #setup-repo")
+            container = app.query_one("#setup-container", VerticalScroll)
+            container.scroll_end(animate=False)
+            await pilot.pause()
+            label = app.query_one("#setup-repo", Static)
+            assert str(label.render()) == "github.com/toommyliu/opengrader"
+            assert REPOSITORY_URL == "https://github.com/toommyliu/opengrader"
+            # Fits beside its two buttons at Terminal's default 80 columns.
+            row = app.query_one("#setup-repo-row")
+            for bid in ("setup-repo-copy", "setup-repo-open"):
+                button = app.query_one(f"#{bid}", Button)
+                assert button.region.width > 0
+                assert button.region.right <= row.region.right
+                # Level with the button's text, its middle row.
+                assert button.region.y + 1 == label.region.y
+
+    asyncio.run(run())
+
+
+def test_copy_link_copies_the_address_and_says_so(monkeypatch) -> None:
+    from opengrader import REPOSITORY_URL
+
+    copied: list[str] = []
+    confirmed = [True]
+    monkeypatch.setattr(
+        setup_screen, "copy_text", lambda app, text: copied.append(text) or confirmed[0]
+    )
+
+    async def run() -> None:
+        app = TuiApp(default_image_path=DEFAULT_IMAGE_PATH)
+        notes: list[str] = []
+        monkeypatch.setattr(app, "notify", lambda message, **kw: notes.append(message))
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            notes.clear()  # the start-up graphics notice
+            # The About card is last on the page, below the fold.
+            app.query_one("#setup-container", VerticalScroll).scroll_end(animate=False)
+            await pilot.pause()
+            await pilot.click("#setup-repo-copy")
+            await pilot.pause()
+            assert copied == [REPOSITORY_URL]
+            assert notes[-1] == "Link copied."
+
+            confirmed[0] = False
+            await pilot.click("#setup-repo-copy")
+            await pilot.pause()
+            assert "select the address above" in notes[-1]
+
+    asyncio.run(run())
+
+
+def test_open_visits_the_repository_or_says_where_to_go(monkeypatch) -> None:
+    from opengrader import REPOSITORY_URL
+
+    visited: list[str] = []
+    opened = [True]
+    monkeypatch.setattr(
+        setup_screen, "open_url", lambda url: visited.append(url) or opened[0]
+    )
+
+    async def run() -> None:
+        app = TuiApp(default_image_path=DEFAULT_IMAGE_PATH)
+        notes: list[str] = []
+        monkeypatch.setattr(app, "notify", lambda message, **kw: notes.append(message))
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            notes.clear()  # the start-up graphics notice
+            # The About card is last on the page, below the fold.
+            app.query_one("#setup-container", VerticalScroll).scroll_end(animate=False)
+            await pilot.pause()
+            await pilot.click("#setup-repo-open")
+            await pilot.pause()
+            assert visited == [REPOSITORY_URL]
+            assert notes == []
+
+            opened[0] = False
+            await pilot.click("#setup-repo-open")
+            await pilot.pause()
+            assert notes == [f"No browser opened here. Visit {REPOSITORY_URL} yourself."]
+
+    asyncio.run(run())
+
+
+def test_repository_url_matches_pyproject() -> None:
+    import tomllib
+
+    from opengrader import REPOSITORY_URL
+
+    pyproject = __import__("pathlib").Path(__file__).resolve().parents[3] / "pyproject.toml"
+    urls = tomllib.loads(pyproject.read_text())["project"]["urls"]
+    assert urls["Repository"] == REPOSITORY_URL

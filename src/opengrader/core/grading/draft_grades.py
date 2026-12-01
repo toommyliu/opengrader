@@ -7,7 +7,7 @@ AI grades for human review.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 
 from opengrader.core.grading.llm_grader import (
@@ -16,6 +16,7 @@ from opengrader.core.grading.llm_grader import (
     RubricChoice,
     suggest_free_response_grade,
 )
+from opengrader.core.identity_scrub import NO_ROSTER, Identity, IdentityScrubber
 from opengrader.core.llm import LLMError
 from opengrader.core.submissions.answer_groups import AnswerGroup
 
@@ -52,7 +53,17 @@ def draft_grades_for_groups(
     min_confidence: float,
     eligible_member_ids: Collection[str] | None = None,
     on_progress: Callable[[int, int], None] | None = None,
+    identities: IdentityScrubber = NO_ROSTER,
+    member_identities: Mapping[str, Identity] | None = None,
 ) -> DraftGradeResult:
+    """Grade each answer group once and apply it to the members.
+
+    `identities` holds the roster (IDs and full names scrubbed from every
+    prompt); `member_identities` maps a member id to that student's own
+    (name, id). A group's text is scrubbed of every member's own identity,
+    since any one of them may have written the sample. The groups and their
+    keys are not changed: only the prompt text is.
+    """
     if not rubric_options:
         return DraftGradeResult(applied=(), low_confidence=(), failed_groups=0)
 
@@ -94,6 +105,11 @@ def draft_grades_for_groups(
                 rubric_options=list(rubric_options),
                 possible_points=possible_points,
                 generate=generate,
+                scrub=identities.for_students(
+                    member_identities[m] for m in group.member_ids if m in member_identities
+                )
+                if member_identities
+                else identities.for_students(),
             )
         except LLMError:
             failed_groups += 1

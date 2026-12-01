@@ -272,6 +272,33 @@ def _bubble_layout_fingerprint(layout) -> str:  # noqa: ANN001
     return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
 
 
+def _with_class_identities(vision_reader, input_path: str, qa_file, roster):  # noqa: ANN001, ANN201
+    """A cloud reader that knows the class: every (name, ID) of the roster
+    files the class folder holds, plus any --id-file roster, so the guard can
+    paint them out of each answer crop before it is sent. The same folders
+    `core/agent/layout_cuts` searches (the submissions folder, its parent,
+    the answer key's folder): for redaction a name left out of the search is
+    a name left on the image. A local reader is returned unchanged (nothing
+    is painted for it), and a failure to read a roster never stops a run."""
+    if not getattr(vision_reader, "cloud", False):
+        return vision_reader
+    from opengrader.core.ocr.vision_reader import with_classmates
+
+    identities: list[tuple[str, str]] = [(entry.name, entry.student_id) for entry in roster or []]
+    try:
+        from opengrader.core.agent.page_redaction import class_identities
+
+        path = Path(input_path).expanduser().resolve()
+        folder = path if path.is_dir() else path.parent
+        folders = [folder.parent, folder]
+        if qa_file:
+            folders.append(Path(qa_file).expanduser().resolve().parent)
+        identities += class_identities(*dict.fromkeys(folders))
+    except Exception:  # noqa: BLE001 - labels and QR codes are still painted
+        pass
+    return with_classmates(vision_reader, identities)
+
+
 def _note_unconfirmed_page_order(input_path: str) -> None:
     """`opengrader run` pauses on these; run directly, extraction only says so.
     Answers are found by their print, so the result is right either way."""
@@ -1335,6 +1362,15 @@ def command(
     if blank_assignment_template is None and bubble_sheet_layout is None and not legacy_layout:
         page_catalog = _resolve_page_catalog(input_path, pdfs, output_dir, print)
 
+    answer_key_outlines: tuple = ()
+    if page_catalog is not None and qa_file:
+        from opengrader.core.pages.outline import load_outlines
+
+        try:
+            answer_key_outlines = load_outlines(Path(qa_file))
+        except (OSError, ValueError):
+            answer_key_outlines = ()
+
     answer_key_regions = ""
     if page_catalog is not None and qa_file:
         answer_key_regions = _guide_by_answer_key(page_catalog, Path(qa_file), print)
@@ -1472,6 +1508,7 @@ def command(
             # Even with --adopt-only: whether the reader is ready is part of
             # the settings, so this pass must see what a reading would.
             app_config.ensure_ready(effective_ai, purpose="vision")
+            vision_reader = _with_class_identities(vision_reader, input_path, qa_file, roster)
             print(f"Using Ollama vision model: {ollama_model}")
         except (app_config.CloudConsentRequired, app_config.CloudDisabledError) as exc:
             print(f"Error: {exc}", file=sys.stderr)
@@ -1711,6 +1748,7 @@ def command(
                 bubble_form_key=bubble_form,
                 source_sha256=source_sha256,
                 page_catalog=page_catalog,
+                answer_key_outlines=answer_key_outlines,
             )
         )
 

@@ -13,6 +13,21 @@ also install both.
 Neither one needs administrator rights. Everything is installed for your user
 account only.
 
+### Quick links
+
+- [Install the desktop app](#install-the-desktop-app)
+- [The first time you open it](#the-first-time-you-open-it)
+- [Optional: the browser version](#optional-the-browser-version)
+- [Updating](#updating)
+- [Uninstalling](#uninstalling)
+- [Install the `opengrader` command](#install-the-opengrader-terminal-command)
+- [Helpful links](#helpful-links) — Homebrew, terminals that show images, and other tools
+- [Troubleshooting](#troubleshooting)
+- [Demo video](../README.md#demo)
+- [Answer key format](../src/opengrader/guides/qa-format.md)
+- [Working with your AI assistant](../docs/ai-assistant.md)
+- [Main README](../README.md)
+
 ---
 
 ## Install the desktop app
@@ -205,6 +220,44 @@ works with a Poetry environment, a normal Python virtual environment, a Conda
 environment, or a Python you choose yourself with `OPENGRADER_PYTHON`. If it
 can't find any working setup, it tells you the exact command to create one.
 
+## Helpful links
+
+The official site is where you download a tool. The Wikipedia article, where
+one exists, explains what it is in plain terms.
+
+### Start here
+
+| Tool | What it's for in Opengrader | Official site | Wikipedia |
+| --- | --- | --- | --- |
+| **Homebrew** (macOS) | Installs Tesseract and Node.js for you — *Install Tesseract* and *Set up Homebrew…* in the app use it | <https://brew.sh/> | [Homebrew](https://en.wikipedia.org/wiki/Homebrew_(package_manager)) |
+
+**A terminal that shows images.** Opengrader runs in a terminal window. In one
+of these, scanned answers appear as real pictures while you grade. Other
+terminals show a blocky preview, and **`o`** still opens the full image.
+
+| Terminal | Systems | Official site | Wikipedia |
+| --- | --- | --- | --- |
+| **kitty** | macOS, Linux | <https://sw.kovidgoyal.net/kitty/> | [kitty](https://en.wikipedia.org/wiki/Kitty_(terminal_emulator)) |
+| **iTerm2** | macOS | <https://iterm2.com/> | [iTerm2](https://en.wikipedia.org/wiki/ITerm2) |
+| **WezTerm** | macOS, Windows, Linux | <https://wezterm.org/> | — |
+| **Ghostty** | macOS, Linux | <https://ghostty.org/> | — |
+| **Windows Terminal** (1.22 or newer) | Windows | <https://github.com/microsoft/terminal> | [Windows Terminal](https://en.wikipedia.org/wiki/Windows_Terminal) |
+
+### Other tools Opengrader uses
+
+You don't need to install these yourself: the desktop app sets up the ones it
+needs, and `opengrader doctor` tells you about the rest.
+
+| Tool | What it's for in Opengrader | Official site | Wikipedia |
+| --- | --- | --- | --- |
+| uv | Installs Python and Opengrader's packages on first launch | <https://docs.astral.sh/uv/> | — |
+| Python 3.12 | The language Opengrader is written in | <https://www.python.org/> | [Python](https://en.wikipedia.org/wiki/Python_(programming_language)) |
+| Tesseract OCR | Reads printed text on scanned pages | <https://github.com/tesseract-ocr/tesseract> | [Tesseract](https://en.wikipedia.org/wiki/Tesseract_(software)) |
+| Node.js | Builds the optional browser version, once | <https://nodejs.org/> | [Node.js](https://en.wikipedia.org/wiki/Node.js) |
+| Ollama | Optional: runs a local AI model for reading handwriting | <https://ollama.com/> | [Ollama](https://en.wikipedia.org/wiki/Ollama) |
+| canvas-sak | Optional: uploads grades to Canvas | <https://github.com/SJSU-CS-systems-group/canvas_sak> | — |
+| Canvas LMS | Where `canvas-export` sends grades | <https://www.instructure.com/canvas> | [Instructure](https://en.wikipedia.org/wiki/Instructure) (covers Canvas) |
+
 ---
 
 ## Troubleshooting
@@ -212,10 +265,10 @@ can't find any working setup, it tells you the exact command to create one.
 | Problem | What to do |
 | --- | --- |
 | The desktop app stops on a step with an error | The window stays open and shows the last lines of its log. The full log is `opengrader-bootstrap.log` in your temporary folder (`$TMPDIR` on macOS/Linux, `%TEMP%` on Windows). |
-| "Tesseract OCR not found" | Opengrader works, but can't read scanned pages. **On a Mac:** open Tools → *Check this computer*. If Homebrew is installed, press **Install Tesseract** and wait for the check to run again — no relaunch needed. If it isn't, the check says so: install Homebrew from <https://brew.sh> (it asks for your Mac password), then run the check again and the button appears. **Elsewhere:** install Tesseract with your package manager, then relaunch. |
+| "Tesseract OCR not found" | Opengrader works, but can't read scanned pages. **On a Mac:** open Tools → *Check this computer*. If Homebrew is installed, press **Install Tesseract** and wait for the check to run again — no relaunch needed. If it isn't, the check says so: install Homebrew from <https://brew.sh> ([what is it?](#helpful-links); it asks for your Mac password), then run the check again and the button appears. **Elsewhere:** install Tesseract with your package manager, then relaunch. |
 | "Ollama not found" | Handwriting reading is unavailable. Install Ollama from <https://ollama.com>, then relaunch. |
 | Is my computer set up correctly? | Run `opengrader doctor` (or open Tools → *Check this computer* in the app). It lists anything missing and how to fix it. |
-| Scanned answers look blocky | Your terminal can't show full images. Press **`o`** while grading to open the image in your normal image viewer, or install a terminal such as iTerm2, Ghostty or WezTerm. `opengrader tui --check-graphics` shows what was detected. |
+| Scanned answers look blocky | Your terminal can't show full images. Press **`o`** while grading to open the image in your normal image viewer, or install a terminal from [Helpful links](#helpful-links). `opengrader tui --check-graphics` shows what was detected. |
 | `opengrader: command not found` | See *If `opengrader` isn't found afterwards* above. |
 | The command is using the wrong copy of Opengrader | Run `OPENGRADER_WRAPPER_DEBUG=1 opengrader --version` to see which copy it picked and why, then set `OPENGRADER_HOME` to the one you want. |
 
@@ -264,7 +317,11 @@ packaging/
    icon would otherwise be stopped by Gatekeeper on every click.
 1. **`install.*` (run once)** copies the checkout into a per-user folder
    (`rsync`, or `tar` when rsync is missing; `robocopy` on Windows — `.git`,
-   `.venv`, caches and `node_modules` excluded), records the checkout's path in
+   `.venv`, caches and `node_modules` excluded, and so are the developer-only
+   top-level folders `tests`, `browser_tests`, `samples`, `videos`, `docs`,
+   `scripts`, `.github` and `.ruff_cache`, which are also deleted from an
+   existing install; the bootstrap does the same on every click, only inside
+   the per-user copy), records the checkout's path in
    `<install root>/source-path`, and creates the platform's shortcut:
    - **macOS:** `~/Library/Application Support/Opengrader` plus a real
      `~/Applications/Opengrader.app` bundle, symlinked onto the Desktop. The

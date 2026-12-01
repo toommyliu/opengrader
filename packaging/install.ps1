@@ -45,8 +45,15 @@ $keepWebDist = @()
 if (-not (Test-Path (Join-Path $Src 'src\opengrader\web\dist\index.html'))) {
     $keepWebDist = @((Join-Path $Root 'app\src\opengrader\web\dist'))
 }
+# Developer-only folders at the top of the checkout. The installed app does
+# not need them, so they are not copied, and a copy left by an older install
+# is removed (/MIR leaves excluded paths alone). Full paths, so
+# src\opengrader\web\scripts is kept. Keep in step with bootstrap.ps1 and
+# the two .sh scripts.
+$devOnly = @('tests', 'browser_tests', 'samples', 'videos', 'docs', 'scripts', '.github', '.ruff_cache')
+$devOnlyPaths = @($devOnly | ForEach-Object { Join-Path $Src $_ })
 robocopy $Src (Join-Path $Root 'app') /MIR /NFL /NDL /NJH /NJS /NP `
-    /XD .git .venv __pycache__ .pytest_cache .tui_cache out node_modules @keepWebDist | Out-Null
+    /XD .git .venv __pycache__ .pytest_cache .tui_cache out node_modules @keepWebDist @devOnlyPaths | Out-Null
 if ($LASTEXITCODE -ge 8) {
     Write-Host "error: file copy failed (robocopy exit $LASTEXITCODE)" -ForegroundColor Red
     exit 1

@@ -14,6 +14,8 @@ from pathlib import Path
 from opengrader.core.class_folder import scan_class_folder
 from opengrader.core.export.gradebook import discover_submission_paths
 
+from .common import AgentError
+
 __all__ = ["ClassState", "read_class_state"]
 
 
@@ -29,6 +31,22 @@ class ClassState:
     submission_count: int = 0
     # Set when the folder is (inside) a workspace: nothing is offered there.
     workspace: Path | None = None
+    # A blank assignment Opengrader did not print and no region map reads it
+    # by: the assistant can draw the answer areas (`layout_regions`).
+    regions_job: bool = False
+    # Papers with an answer whose place was a guess (`layout_cuts`).
+    guessed_papers: int = 0
+    # Assistant folders holding page pictures (split / cuts; a regions folder
+    # holds only the blank assignment) that were never used and are over a week old.
+    stale_folders: int = 0
+
+    @property
+    def can_find_regions(self) -> bool:
+        return self.workspace is None and self.regions_job
+
+    @property
+    def can_place_cuts(self) -> bool:
+        return self.workspace is None and self.guessed_papers > 0
 
     @property
     def needs_key(self) -> bool:
@@ -108,4 +126,49 @@ def read_class_state(folder: str | Path) -> ClassState:
         blank_template=found.blank_template,
         submissions=found.submissions,
         submission_count=count,
+        regions_job=_needs_region_map(found.folder),
+        guessed_papers=_guessed_paper_count(found.folder, count),
+        stale_folders=len(stale_picture_folders(found.folder)),
     )
+
+
+def stale_picture_folders(folder: Path) -> list:
+    """Unused split/cuts folders older than a week (reads only the small
+    record files, so it is cheap enough for the card's refresh)."""
+    from .layout import stale_layout_folders
+
+    try:
+        return stale_layout_folders(folder, purposes=("split", "cuts"))
+    except (AgentError, OSError, ValueError):
+        return []
+
+
+def _needs_region_map(folder: Path) -> bool:
+    """A blank template that is not Opengrader's own and has no region map yet.
+
+    Reads the template's text with fitz (no OCR), so it is cheap.
+    """
+    from opengrader.core.region_map import default_region_map_path
+
+    from .layout_regions import find_template, is_opengrader_template
+
+    try:
+        template = find_template(folder)
+        if default_region_map_path(template).exists():
+            return False
+        return not is_opengrader_template(template)
+    except (AgentError, OSError, ValueError, RuntimeError):
+        return False
+
+
+def _guessed_paper_count(folder: Path, submissions: int) -> int:
+    """How many papers have an answer whose place was guessed (reads small
+    `regions.json` files only; nothing when there are no submissions)."""
+    if not submissions:
+        return 0
+    from .layout_cuts import guessed_papers
+
+    try:
+        return len(guessed_papers(folder))
+    except (AgentError, OSError, ValueError):
+        return 0

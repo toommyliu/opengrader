@@ -474,3 +474,98 @@ def test_quitting_stops_a_running_install(monkeypatch: pytest.MonkeyPatch) -> No
     finally:
         release.set()
     assert process.terminated
+
+
+# --- Set up Homebrew… ---------------------------------------------------------
+
+
+def _setup_button(app: App) -> Button:
+    return app.query_one("#browser-setup-homebrew", Button)
+
+
+@pytest.mark.parametrize(
+    ("platform", "brew", "npm", "shown"),
+    [
+        ("darwin", None, None, True),
+        ("darwin", BREW, None, False),
+        ("darwin", None, NPM, False),
+        ("linux", None, None, False),
+    ],
+)
+def test_set_up_homebrew_is_offered_only_on_a_mac_missing_both(
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+    brew: str | None,
+    npm: ToolInfo | None,
+    shown: bool,
+) -> None:
+    from opengrader.tui.ui.widgets import browser_health
+
+    _stub(monkeypatch, node=NODE if npm else None, npm=npm)
+    monkeypatch.setattr(homebrew, "find_homebrew", lambda: brew)
+    monkeypatch.setattr(browser_health.sys, "platform", platform)
+
+    displayed, text = asyncio.run(
+        _checked(_Host(), lambda app: (_setup_button(app).display, _rows_text(app)))
+    )
+    assert displayed is shown
+    assert ("Press Set up Homebrew… below" in " ".join(text.split())) is shown
+
+
+def test_set_up_homebrew_opens_the_dialog_and_says_what_next(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from opengrader.tui.ui.screens import homebrew_setup_screen
+    from opengrader.tui.ui.screens.homebrew_setup_screen import HomebrewSetupScreen
+    from opengrader.tui.ui.widgets import browser_health
+
+    _stub(monkeypatch, node=None, npm=None)
+    monkeypatch.setattr(browser_health.sys, "platform", "darwin")
+    opened: list[bool] = []
+    monkeypatch.setattr(
+        homebrew_setup_screen, "open_installer_in_terminal", lambda: opened.append(True)
+    )
+
+    async def run() -> None:
+        app = _Host()
+        async with app.run_test(size=(120, 50)) as pilot:
+            await _settle(pilot)
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert browser_health.HOMEBREW_HANDOFF not in _rows_text(app)
+
+            await pilot.click("#browser-setup-homebrew")
+            await _settle(pilot)
+            assert isinstance(app.screen, HomebrewSetupScreen)
+            assert opened == []
+
+            await pilot.click("#homebrew-open")
+            await _settle(pilot)
+            assert opened == [True]
+            assert not isinstance(app.screen, HomebrewSetupScreen)
+            text = " ".join(_rows_text(app).split())
+            assert browser_health.HOMEBREW_HANDOFF in text
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("platform", "shown"), [("darwin", True), ("linux", False)])
+def test_the_build_dialog_points_a_mac_at_set_up_homebrew(
+    monkeypatch: pytest.MonkeyPatch, platform: str, shown: bool
+) -> None:
+    from opengrader.tui.ui.screens import browser_build_screen
+    from opengrader.tui.ui.screens.browser_build_screen import BrowserBuildScreen
+
+    monkeypatch.setattr(browser_build_screen.sys, "platform", platform)
+
+    class _BuildHost(App):
+        def on_mount(self) -> None:
+            self.push_screen(BrowserBuildScreen(can_build=False))
+
+    async def run() -> bool:
+        app = _BuildHost()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            return bool(app.screen.query("#bb-homebrew-hint"))
+
+    assert asyncio.run(run()) is shown

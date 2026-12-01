@@ -1468,6 +1468,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/assignments/{assignment_id}/submissions/{submission_id}/cuts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Cuts */
+        get: operations["get_cuts_api_assignments__assignment_id__submissions__submission_id__cuts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/assignments/{assignment_id}/submissions/{submission_id}/pages/{page}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Page Image */
+        get: operations["page_image_api_assignments__assignment_id__submissions__submission_id__pages__page__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/assignments/{assignment_id}/submissions/{submission_id}/questions/{question_id}/cut": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Save Cut */
+        put: operations["save_cut_api_assignments__assignment_id__submissions__submission_id__questions__question_id__cut_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/server": {
         parameters: {
             query?: never;
@@ -1688,6 +1739,13 @@ export interface components {
             label: string;
             /** Text */
             text: string;
+        };
+        /** AnswerCuts */
+        AnswerCuts: {
+            /** Page Count */
+            page_count: number;
+            /** Questions */
+            questions: components["schemas"]["QuestionCutInfo"][];
         };
         /**
          * AnswerFieldInfo
@@ -2007,6 +2065,23 @@ export interface components {
             term?: ("winter" | "spring" | "summer" | "fall") | null;
             /** Year */
             year?: number | null;
+        };
+        /** CutSegment */
+        CutSegment: {
+            /** Page */
+            page: number;
+            /** Box */
+            box: [
+                number,
+                number,
+                number,
+                number
+            ];
+        };
+        /** CutUpdate */
+        CutUpdate: {
+            /** Segments */
+            segments: components["schemas"]["CutSegment"][];
         };
         /** DocumentEdit */
         DocumentEdit: {
@@ -2506,6 +2581,20 @@ export interface components {
             answers: string[];
             /** Expected Answers */
             expected_answers: string[];
+        };
+        /** QuestionCutInfo */
+        QuestionCutInfo: {
+            /** Question Id */
+            question_id: string;
+            /** Segments */
+            segments: components["schemas"]["CutSegment"][];
+            /** Found */
+            found: boolean;
+            /**
+             * By
+             * @enum {string}
+             */
+            by: "numbers" | "guess" | "person" | "";
         };
         /** QuestionEdit */
         QuestionEdit: {
@@ -6188,6 +6277,108 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RosterMatches"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_cuts_api_assignments__assignment_id__submissions__submission_id__cuts_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                assignment_id: string;
+                submission_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnswerCuts"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    page_image_api_assignments__assignment_id__submissions__submission_id__pages__page__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                assignment_id: string;
+                submission_id: number;
+                page: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": Blob;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_cut_api_assignments__assignment_id__submissions__submission_id__questions__question_id__cut_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                assignment_id: string;
+                submission_id: number;
+                question_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CutUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnswerCuts"];
                 };
             };
             /** @description Validation Error */

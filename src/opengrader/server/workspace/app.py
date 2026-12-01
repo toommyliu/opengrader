@@ -99,6 +99,7 @@ from opengrader.server.assignment_qa import (
 from opengrader.server.auth import add_auth_routes, signed_in
 from opengrader.server.roster import add_roster_routes
 from opengrader.server.students import add_student_routes
+from opengrader.server.answer_cuts import add_answer_cut_routes
 from opengrader.server.assistant import add_assistant_routes
 from opengrader.server.settings import ServerSettings
 from opengrader.server.scan_store import ScanStore
@@ -1170,6 +1171,7 @@ def create_app(
     add_roster_routes(api, workspace)
     close_ai_drafts = add_ai_draft_routes(api, workspace, commit_grade, save)
     add_student_routes(api, workspace, scan_jobs, require_assignment)
+    add_answer_cut_routes(api, workspace, require_assignment, require_owner)
     # Included last: the router copies its routes at inclusion time.
     app.include_router(api)
     add_web_routes(app, web_dist or Path(__file__).parents[2] / "web" / "dist")

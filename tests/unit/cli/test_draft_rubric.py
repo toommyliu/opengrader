@@ -263,3 +263,26 @@ def test_missing_paths_exit_1(tmp_path: Path) -> None:
     with pytest.raises(SystemExit) as exc:
         run_cli(["--solutions", str(tmp_path / "no.md"), "--input", str(tmp_path)])
     assert exc.value.code == 1
+
+
+def test_prompts_carry_no_student_or_classmate_identity(tmp_path: Path) -> None:
+    qa = tmp_path / "qa.md"
+    qa.write_text(QA_MD)
+    subs = tmp_path / "subs"
+    subs.mkdir()
+    answers = [
+        "loops forever, signed Anna Alvarez 40001",
+        "see Ben Brown 40002 for the base case",
+    ]
+    people = [("Anna Alvarez", "40001"), ("Ben Brown", "40002")]
+    for index, (answer, (name, sid)) in enumerate(zip(answers, people), start=1):
+        (subs / f"s{index}.submission.md").write_text(
+            _submission(name, sid, "A", answer, "LIFO")
+        )
+    fake = Fake()
+    _run(qa, subs, fake)
+    assert fake.prompts
+    for prompt in fake.prompts:
+        for leaked in ("Anna", "Alvarez", "Ben Brown", "40001", "40002"):
+            assert leaked not in prompt
+        assert "loops forever" in prompt

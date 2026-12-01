@@ -361,3 +361,71 @@ def test_the_commands_work_on_a_workspace(ws, monkeypatch: pytest.MonkeyPatch) -
     assert gone.exit_code == 0 and not packet.exists()
     both = runner.invoke(agent_command, ["prepare", *where, "--submissions", "x"])
     assert both.exit_code == 2 and "not both" in both.output
+
+
+def _tesseract_works() -> bool:
+    try:
+        from opengrader.core.agent.crop_check import require_tesseract
+
+        require_tesseract()
+        return True
+    except AgentError:
+        return False
+
+
+@pytest.mark.skipif(not _tesseract_works(), reason="Tesseract is not installed")
+def test_a_workspace_copy_paints_names_and_the_page_header_out_of_answer_images(tmp_path: Path) -> None:
+    import fitz
+    from PIL import Image, ImageDraw, ImageFont
+
+    from opengrader.core.pdf_utils import REDACTION_RGB
+
+    root = tmp_path / "course"
+    student = root / "quiz1" / "submissions" / "sub-0001"
+    (student / "responses").mkdir(parents=True)
+    (root / "quiz1" / "split").mkdir()
+    pdf = root / "quiz1" / "split" / "Ada_Lovelace.pdf"
+    with fitz.open() as doc:
+        page = doc.new_page(width=612, height=792)
+        page.insert_text((40, 62), "Zqvx Wbk", fontsize=16)
+        page.insert_text((40, 80), "Name: ______________   Student ID: ____________", fontsize=12)
+        page.insert_text((60, 260), "a loop repeats code", fontsize=16)
+        doc.save(str(pdf))
+        pix = doc[0].get_pixmap(dpi=200)
+    scan = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+    crop = scan.crop((0, round(0.04 * scan.height), scan.width, round(0.40 * scan.height)))
+    ImageDraw.Draw(crop).text((1100, 300), "Ada Lovelace", fill="black", font=ImageFont.load_default(size=44))
+    crop.save(student / "responses" / "q1.png")
+    text = SUBMISSION.replace(
+        "  - Response image: ![q1 response](responses/q1.png)\n",
+        "  - Response image: ![q1 response](responses/q1.png)\n"
+        '  - Source segments: [{"page":1,"bbox":[0.0,0.04,1.0,0.36]}]\n',
+        1,
+    ).replace('name_image: "identifiers/name.png"\n', "")
+    (student / "sub-0001.submission.md").write_text(text, encoding="utf-8")
+    (root / "quiz1" / "qa.md").write_text(QA, encoding="utf-8")
+    workspace = Workspace.create(root)
+    assignment = workspace.create_assignment(QA)
+    publish_submission(
+        workspace, assignment.id, load_student_submission_markdown(student / "sub-0001.submission.md"),
+        asset_root=student, source_key="sub-0001",
+    )
+    stored = {path: path.read_bytes() for path in (root / ".opengrader" / "assets").iterdir()}
+
+    packet = prepare_workspace_packet(root, assignment.id, tmp_path / "out", run_as="og-test")
+
+    assert packet.images_checked == 1 and packet.images_painted == 1 and packet.images_without_page == 0
+    [task] = load_tasks(packet.path)
+    assert task.image_check == "painted"
+    assert {"header", "name"} <= set(task.image_painted_layers)
+    [copy] = list(packet.path.rglob("q1.png"))
+    with Image.open(copy) as image:
+        painted = image.convert("RGB")
+    assert REDACTION_RGB in set(painted.crop((1080, 280, painted.width, 360)).getdata())
+    # The answer is untouched, and so is everything the workspace keeps.
+    answer = (0, round((240 - 0.04 * 792) * 200 / 72), 900, round((268 - 0.04 * 792) * 200 / 72))
+    assert painted.crop(answer).tobytes() == crop.crop(answer).tobytes()
+    assert {path: path.read_bytes() for path in (root / ".opengrader" / "assets").iterdir()} == stored
+    assert not list(packet.path.rglob("*.pdf"))
+    # The copy's answer names its own image, not the deleted scratch folder's.
+    assert task.response_image.startswith(str(packet.path)) and ".copying-" not in _all_text(packet.path)

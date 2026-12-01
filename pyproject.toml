@@ -63,6 +63,9 @@ pydantic-ai = [
     "pydantic-ai-slim[anthropic,bedrock,cohere,google,groq,mistral,openai]>=2,<3",
 ]
 
+[project.urls]
+Repository = "https://github.com/toommyliu/opengrader"
+
 [project.scripts]
 opengrader = "opengrader.cli.main:main"
 

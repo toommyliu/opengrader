@@ -348,17 +348,185 @@ def test_only_the_named_questions_go_in(cls: Path) -> None:
     assert {question for _alias, question in manifest.baseline_cells()} == {"q2"}
 
 
+from opengrader.core.pdf_utils import REDACTION_RGB as REDACTION  # noqa: E402
+
+
+def _class_crop(cls: Path) -> Path:
+    return cls / "submissions" / "sub-0001" / "responses" / "q1.png"
+
+
+def _packet_crop(packet) -> Path:  # noqa: ANN001
+    [path] = list(packet.path.rglob("q1.png"))
+    return path
+
+
+def _crop_png(path: Path, answer: str, corner: str = "") -> None:
+    """The answer on the left, something else written in the right corner."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    image = Image.new("RGB", (1400, 220), "white")
+    pen = ImageDraw.Draw(image)
+    pen.text((30, 120), answer, fill="black", font=ImageFont.load_default(size=44))
+    if corner:
+        pen.text((900, 20), corner, fill="black", font=ImageFont.load_default(size=44))
+    image.save(path)
+
+
+def _region(path: Path, box: tuple[int, int, int, int]) -> bytes:
+    from PIL import Image
+
+    with Image.open(path) as image:
+        return image.convert("RGB").crop(box).tobytes()
+
+
+def _has_paint(path: Path, box: tuple[int, int, int, int]) -> bool:
+    from PIL import Image
+
+    with Image.open(path) as image:
+        return REDACTION in set(image.convert("RGB").crop(box).getdata())
+
+
 @needs_tesseract
-def test_an_answer_image_showing_the_students_name_is_withheld(cls: Path) -> None:
-    _big_png(cls / "submissions" / "sub-0001" / "responses" / "q1.png", "a loop repeats code   Ada Lovelace")
+def test_the_students_name_in_an_answer_image_is_painted_out_and_the_answer_kept(cls: Path) -> None:
+    _crop_png(_class_crop(cls), "a loop repeats code", corner="Ada Lovelace")
+    original = _class_crop(cls).read_bytes()
 
     packet = _prepare(cls)
 
-    assert packet.images_checked == 1 and packet.images_withheld == 1
+    assert packet.images_checked == 1 and packet.images_painted == 1 and packet.images_withheld == 0
+    [task] = load_tasks(packet.path)
+    assert task.image_check == "painted" and task.image_painted >= 1 and "name" in task.image_painted_layers
+    assert task.response_image and not task.image_withheld
+    assert "black box" in task.to_json()["image_painted"]
+    crop = _packet_crop(packet)
+    assert _has_paint(crop, (880, 0, 1400, 100)), "the name is painted"
+    # The answer, every pixel of it, is as the student wrote it.
+    assert _region(crop, (0, 100, 860, 220)) == _region(_class_crop(cls), (0, 100, 860, 220))
+    # The class folder's own image is never touched.
+    assert _class_crop(cls).read_bytes() == original
+    # No scan for this paper: the teacher is told only the image was checked.
+    assert packet.images_without_page == 1
+    assert any("painted out" in line for line in packet.image_summary())
+
+
+@needs_tesseract
+def test_the_students_id_in_an_answer_image_is_painted_out(cls: Path) -> None:
+    _crop_png(_class_crop(cls), "a loop repeats code", corner="123456789")
+
+    packet = _prepare(cls)
+
+    [task] = load_tasks(packet.path)
+    assert task.image_check == "painted" and "id" in task.image_painted_layers
+    assert _has_paint(_packet_crop(packet), (880, 0, 1400, 100))
+    assert _region(_packet_crop(packet), (0, 100, 860, 220)) == _region(_class_crop(cls), (0, 100, 860, 220))
+
+
+@needs_tesseract
+def test_a_name_that_cannot_be_painted_out_withholds_the_image(cls: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from opengrader.core.agent import page_redaction
+
+    _crop_png(_class_crop(cls), "a loop repeats code", corner="Ada Lovelace")
+    # Painting that misses: the second read still finds the name.
+    monkeypatch.setattr(page_redaction, "_paint", lambda _page, _boxes: None)
+
+    packet = _prepare(cls)
+
+    assert packet.images_withheld == 1 and packet.images_painted == 0
     assert not list(packet.path.rglob("q1.png"))
     [task] = load_tasks(packet.path)
-    assert task.image_withheld == "name" and task.response_image == ""
+    assert task.image_withheld == "name" and task.response_image == "" and task.image_check == "withheld"
     assert "may show the student's name" in task.to_json()["image_withheld"]
+
+
+@needs_tesseract
+def test_a_classmates_first_name_as_an_answer_word_is_not_painted(cls: Path) -> None:
+    (cls / "roster.tsv").write_text("555123456\tGrace Hopper\n987654321\tMax Planck\n", encoding="utf-8")
+    _crop_png(_class_crop(cls), "a grace period and max repeats")
+
+    packet = _prepare(cls)
+
+    [task] = load_tasks(packet.path)
+    assert task.image_check == "kept" and task.image_painted == 0
+    assert _packet_crop(packet).read_bytes() == _class_crop(cls).read_bytes()
+
+
+@needs_tesseract
+def test_a_classmates_full_name_and_id_are_painted(cls: Path) -> None:
+    (cls / "roster.tsv").write_text("555123456\tGrace Hopper\n", encoding="utf-8")
+    _crop_png(_class_crop(cls), "a loop repeats code", corner="Grace Hopper")
+
+    packet = _prepare(cls)
+
+    [task] = load_tasks(packet.path)
+    assert task.image_check == "painted" and "name" in task.image_painted_layers
+    assert _has_paint(_packet_crop(packet), (880, 0, 1400, 100))
+
+
+def _scan_with_header(pdf: Path) -> None:
+    """A one-page scan: a Name/ID header with the student's writing above the
+    Name line, and an answer further down."""
+    import fitz
+
+    with fitz.open() as doc:
+        page = doc.new_page(width=612, height=792)
+        page.insert_text((40, 62), "Zqvx Wbk", fontsize=16)  # unreadable as a name
+        page.insert_text((40, 80), "Name: ______________   Student ID: ____________", fontsize=12)
+        page.insert_text((40, 200), "1. Explain what a loop does.", fontsize=12)
+        page.insert_text((60, 260), "a loop repeats code", fontsize=16)
+        doc.save(str(pdf))
+
+
+def _crop_from_scan(pdf: Path, out: Path, bbox: tuple[float, float, float, float]) -> None:
+    import fitz
+    from PIL import Image
+
+    with fitz.open(str(pdf)) as doc:
+        pix = doc[0].get_pixmap(dpi=200)
+        image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+    x, y, w, h = bbox
+    image.crop(
+        (round(x * image.width), round(y * image.height), round((x + w) * image.width), round((y + h) * image.height))
+    ).save(out)
+
+
+@needs_tesseract
+def test_a_crop_reaching_into_the_page_header_has_the_header_part_painted(cls: Path) -> None:
+    student = cls / "submissions" / "sub-0001"
+    (cls / "split").mkdir()
+    pdf = cls / "split" / "Ada_Lovelace.pdf"
+    _scan_with_header(pdf)
+    bbox = (0.0, 0.04, 1.0, 0.36)  # from just under the top edge to below the answer
+    _crop_from_scan(pdf, student / "responses" / "q1.png", bbox)
+    text = (student / "sub-0001.submission.md").read_text(encoding="utf-8")
+    text = text.replace(
+        "  - Response image: ![q1 response](responses/q1.png)\n",
+        "  - Response image: ![q1 response](responses/q1.png)\n"
+        '  - Source segments: [{"page":1,"bbox":[0.0,0.04,1.0,0.36]}]\n',
+        1,
+    )
+    (student / "sub-0001.submission.md").write_text(text, encoding="utf-8")
+    original = (student / "responses" / "q1.png").read_bytes()
+
+    packet = _prepare(cls)
+
+    assert packet.images_without_page == 0
+    [task] = load_tasks(packet.path)
+    assert task.image_check == "painted" and "header" in task.image_painted_layers
+    crop = _packet_crop(packet)
+    from PIL import Image
+
+    with Image.open(crop) as image:
+        width, height = image.size
+    # Crop pixels per PDF point: the crop is 0.36 of the page's 792 points.
+    scale = height / (0.36 * 792)
+
+    def rows(top_pt: float, bottom_pt: float) -> tuple[int, int, int, int]:
+        offset = 0.04 * 792
+        return (0, round((top_pt - offset) * scale), width, round((bottom_pt - offset) * scale))
+
+    assert _has_paint(crop, rows(48, 66)), "the writing above the Name line is painted"
+    assert _region(crop, rows(240, 268)) == _region(student / "responses" / "q1.png", rows(240, 268))
+    assert (student / "responses" / "q1.png").read_bytes() == original
 
 
 @needs_tesseract
@@ -372,19 +540,16 @@ def test_a_clean_answer_image_goes_in(cls: Path) -> None:
     assert task.response_image and not task.image_withheld
 
 
-def test_an_image_that_cannot_be_read_is_held_back_not_passed(cls: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from opengrader.core.agent import crop_check
-
-    monkeypatch.setattr(crop_check, "require_tesseract", lambda: None)
-    monkeypatch.setattr(crop_check, "read_crop_text", lambda _path: (_ for _ in ()).throw(OSError("broken")))
-    import opengrader.core.agent.packet as packet_module
-
-    monkeypatch.setattr(packet_module, "require_tesseract", lambda: None)
+@needs_tesseract
+def test_an_image_that_cannot_be_read_is_held_back_not_passed(cls: Path) -> None:
+    _class_crop(cls).write_bytes(b"not an image at all")
 
     packet = _prepare(cls)
 
     [task] = load_tasks(packet.path)
-    assert task.image_withheld == "unreadable image"
+    assert task.image_withheld == "unreadable image" and task.image_check == "withheld"
+    assert not list(packet.path.rglob("q1.png"))
+    assert _class_crop(cls).read_bytes() == b"not an image at all"
 
 
 def test_no_copy_without_tesseract_unless_asked(cls: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -638,3 +803,27 @@ def test_a_workspace_is_refused_with_a_reason(cls: Path) -> None:
     assert state.workspace == cls.resolve()
     assert not (state.needs_key or state.can_grade or state.can_draft_rubrics or state.can_draft_standard_key)
     assert "press A on its assignment list" in state.describe()
+
+
+def test_page_areas_map_onto_a_crop_cut_from_two_pages() -> None:
+    from opengrader.core.agent.crop_redaction import _PageAreas, crop_areas
+    from opengrader.core.source_location import QuestionSourceSegment
+
+    # Page 1 has a header box across its top tenth; page 2 has none. The crop
+    # stacks the bottom half of page 1 (400 points) on the top quarter of page
+    # 2 (200 points) at 2 pixels per point.
+    pages = {
+        1: _PageAreas(size=(600.0, 800.0), boxes=((0.0, 0.45, 1.0, 0.55),)),
+        2: _PageAreas(size=(600.0, 800.0)),
+    }
+    segments = (
+        QuestionSourceSegment(page_number=1, bbox_norm=(0.0, 0.5, 1.0, 0.5)),
+        QuestionSourceSegment(page_number=2, bbox_norm=(0.0, 0.0, 1.0, 0.25)),
+    )
+
+    [box] = crop_areas(segments, (1200, 1200), pages) or [None]
+    assert box == pytest.approx((0.0, 0.0, 1200.0, 80.0))
+    # A crop that is not the size its segments say (cut again by hand): not placed.
+    assert crop_areas(segments, (900, 1200), pages) is None
+    # A page that could not be read: not placed.
+    assert crop_areas(segments, (1200, 1200), {1: pages[1], 2: None}) is None

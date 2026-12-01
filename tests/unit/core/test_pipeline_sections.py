@@ -245,3 +245,23 @@ def test_review_dirs_are_each_sections_split_folder(tmp_path) -> None:
         tmp_path / "class" / "student-pdfs" / "section-01",
         tmp_path / "class" / "student-pdfs" / "section-02",
     )
+
+
+def test_each_section_scan_has_its_own_split_plan(tmp_path) -> None:
+    from opengrader.core.pages.split_plan import SplitPlan, plan_path, scan_digest, write_split_plan
+    from opengrader.core.pipeline import split_input_pdf, split_plan_for
+
+    request = _request(tmp_path)
+    first, second = section_requests(request)
+    assert split_input_pdf(request) is None
+    assert split_input_pdf(first) == first.scan
+    write_split_plan(
+        request.output_dir,
+        SplitPlan(first.scan.name, scan_digest(first.scan), 2, (1, 2)),
+        section=first.section,
+    )
+
+    assert split_plan_for(first)[0] is not None and split_plan_for(second) == (None, "")
+    splits = [plan for plan in plan_pipeline(request) if plan.stage == STAGE_SPLIT]
+    assert _value(splits[0].argv, "--split-plan") == str(plan_path(request.output_dir, first.section))
+    assert _value(splits[1].argv, "--split-plan") is None
