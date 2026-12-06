@@ -219,7 +219,7 @@ def test_only_one_build_runs_at_a_time(tmp_path, only_these_tools) -> None:  # n
     _tool(
         only_these_tools,
         "npm",
-        'sleep 0.3\n'
+        '/bin/sleep 0.3\n'
         'if [ "$1" = exec ]; then /bin/mkdir -p dist && echo ok > dist/index.html; fi\n',
     )
     errors: list[Exception] = []

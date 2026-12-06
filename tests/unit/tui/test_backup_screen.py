@@ -52,7 +52,7 @@ def folder(tmp_path: Path) -> Path:
 
 
 def _log_text(screen: BackupScreen) -> str:
-    return "".join(str(line) for line in screen.query_one("#backup-log").lines)
+    return "".join(line.text for line in screen.query_one("#backup-log").lines)
 
 
 async def _settle(pilot, predicate, limit: int = 80) -> None:  # noqa: ANN001
