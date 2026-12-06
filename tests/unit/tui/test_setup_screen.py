@@ -2908,6 +2908,7 @@ def test_copy_link_copies_the_address_and_says_so(monkeypatch) -> None:
             notes.clear()  # the start-up graphics notice
             # The About card is last on the page, below the fold.
             app.query_one("#setup-container", VerticalScroll).scroll_end(animate=False)
+            app.query_one("#setup-repo-copy", Button).active_effect_duration = 0
             await pilot.pause()
             await pilot.click("#setup-repo-copy")
             await pilot.pause()
@@ -2940,6 +2941,7 @@ def test_open_visits_the_repository_or_says_where_to_go(monkeypatch) -> None:
             notes.clear()  # the start-up graphics notice
             # The About card is last on the page, below the fold.
             app.query_one("#setup-container", VerticalScroll).scroll_end(animate=False)
+            app.query_one("#setup-repo-open", Button).active_effect_duration = 0
             await pilot.pause()
             await pilot.click("#setup-repo-open")
             await pilot.pause()
