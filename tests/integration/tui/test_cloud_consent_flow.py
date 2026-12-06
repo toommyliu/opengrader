@@ -7,8 +7,8 @@ if it is ever reached, which is how "Cancel runs nothing" is checked.
 
 The cloud provider used throughout is registered through a hand-written
 manifest file dropped into the isolated config dir (see
-`tests/unit/tui/test_provider_screen.py` and
-`tests/unit/core/submissions/test_extraction_through_a_manifest_provider.py`
+`tests/integration/tui/test_provider_screen.py` and
+`tests/integration/core/submissions/test_extraction_through_a_manifest_provider.py`
 for the same pattern) rather than `app_config.register_provider()`, so this
 also exercises the manifest-loading path a real user would go through.
 """
@@ -34,7 +34,7 @@ from opengrader.tui.ui.screens.ai_settings_screen import AISettingsScreen
 from opengrader.tui.ui.screens.setup_screen import SetupScreen
 from opengrader.tui.ui.widgets.ai_egress_banner import AIEgressBanner
 
-from .fakes import DEFAULT_IMAGE_PATH
+from unit.tui.fakes import DEFAULT_IMAGE_PATH
 
 _SIZE = (130, 48)
 

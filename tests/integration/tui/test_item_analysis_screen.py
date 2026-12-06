@@ -4,7 +4,7 @@ from opengrader.core.analytics import ItemAnalysisReport
 from opengrader.tui.tui import TuiApp
 from opengrader.tui.ui.screens import ItemAnalysisScreen
 
-from .fakes import DEFAULT_IMAGE_PATH
+from unit.tui.fakes import DEFAULT_IMAGE_PATH
 
 _REPORTS = {
     None: ItemAnalysisReport(items=(), class_size=3),

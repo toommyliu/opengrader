@@ -18,7 +18,7 @@ from opengrader.tui.ui.screens.review_queue_screen import (
 from opengrader.core.roster import RosterStudent
 
 from .fakes import DEFAULT_IMAGE_PATH
-from .test_tui_app import workspace_provider  # noqa: F401 - fixture
+from integration.tui.test_tui_app import workspace_provider  # noqa: F401 - fixture
 
 QA = """---
 title: Quiz

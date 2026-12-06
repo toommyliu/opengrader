@@ -24,7 +24,7 @@ from opengrader.core.pipeline import PipelineReport, StageOutcome, StageStatus
 from opengrader.tui.tui import TuiApp
 from opengrader.tui.ui.screens.setup_screen import SetupScreen
 
-from .fakes import DEFAULT_IMAGE_PATH
+from unit.tui.fakes import DEFAULT_IMAGE_PATH
 
 
 async def _settle(pilot, predicate, limit: int = 150) -> None:  # noqa: ANN001

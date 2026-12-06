@@ -25,8 +25,8 @@ from opengrader.tui.ui.screens.setup_screen import SetupScreen
 from opengrader.tui.ui.screens.split_review_screen import ASK_ASSISTANT, SplitReviewScreen
 
 from .fakes import DEFAULT_IMAGE_PATH
-from . import test_split_review_flow as flow
-from .test_split_review_flow import _drive, _has, _settle, _two_bad_places
+from integration.tui import test_split_review_flow as flow
+from integration.tui.test_split_review_flow import _drive, _has, _settle, _two_bad_places
 
 _SIZE = (140, 45)
 

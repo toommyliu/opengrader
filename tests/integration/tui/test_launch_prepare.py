@@ -27,7 +27,7 @@ from opengrader.core.submissions.manifest import (
 from opengrader.tui.tui import TuiApp
 from opengrader.tui.ui.screens.setup_screen import SetupScreen
 
-from .fakes import DEFAULT_IMAGE_PATH
+from unit.tui.fakes import DEFAULT_IMAGE_PATH
 
 _QA_TEXT = """---
 title: Quiz

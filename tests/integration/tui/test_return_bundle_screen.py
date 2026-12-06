@@ -8,7 +8,7 @@ from opengrader.tui.tui import TuiApp
 from opengrader.tui.ui.screens import PathPickerScreen, ReturnBundleScreen
 from opengrader.tui.ui.screens import return_bundle_screen as bundle_module
 
-from .fakes import DEFAULT_IMAGE_PATH, FakeDataProvider
+from unit.tui.fakes import DEFAULT_IMAGE_PATH, FakeDataProvider
 
 
 def _qa_picker_app() -> TuiApp:

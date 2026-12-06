@@ -25,7 +25,7 @@ from opengrader.tui.ui.widgets.sharp_image import SharpImage
 from opengrader.tui.ui.widgets.status_bar import StatusBar
 from opengrader.tui.ui.widgets.tabbed_list_pane import TabbedListPane
 
-from .fakes import DEFAULT_IMAGE_PATH, FakeDataProvider
+from unit.tui.fakes import DEFAULT_IMAGE_PATH, FakeDataProvider
 
 
 @pytest.fixture

@@ -7,7 +7,7 @@ from opengrader.tui.tui import TuiApp
 from opengrader.tui.ui.screens import CanvasExportScreen, PathPickerScreen
 from opengrader.tui.ui.screens import canvas_export_screen as export_module
 
-from .fakes import DEFAULT_IMAGE_PATH, FakeDataProvider
+from unit.tui.fakes import DEFAULT_IMAGE_PATH, FakeDataProvider
 
 
 def _qa_picker_app() -> TuiApp:

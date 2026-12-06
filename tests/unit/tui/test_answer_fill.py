@@ -15,7 +15,7 @@ from opengrader.core.qa_file import parse_qa_markdown
 from opengrader.core.qa_file.draft_key import draft_from_text
 from opengrader.tui import external_viewer
 
-from .test_launch_prepare import (
+from integration.tui.test_launch_prepare import (
     _add_submission,
     _blank_template,
     _buttons,

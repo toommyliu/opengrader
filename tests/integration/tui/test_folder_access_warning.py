@@ -11,7 +11,7 @@ import pytest
 
 from opengrader.tui.tui import TuiApp
 
-from .fakes import DEFAULT_IMAGE_PATH
+from unit.tui.fakes import DEFAULT_IMAGE_PATH
 
 REPO = Path(__file__).resolve().parents[3]
 

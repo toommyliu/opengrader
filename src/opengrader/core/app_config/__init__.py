@@ -19,7 +19,7 @@ Safeguards live here structurally, not in the screens:
 * `credential_command` runs only after its own consent.
 
 No client or SDK is imported at module scope: this module is imported at TUI
-startup and by every CLI parser (tests/unit/tui/test_startup_imports.py).
+startup and by every CLI parser (tests/integration/tui/test_startup_imports.py).
 API keys are read from the environment, from the operating system's own
 password store (`keystore.py`: a key the user pasted into the setup screen),
 or from a consented credential command. Opengrader never writes one to a file.

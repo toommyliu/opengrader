@@ -426,7 +426,7 @@ the other**. Where they have to differ:
 ### Tests
 
 Tests stub `uv`, so they check *which checkout and runner were chosen* without
-running anything: `tests/unit/packaging/test_opengrader_wrapper.py` for the
+running anything: `tests/integration/packaging/test_opengrader_wrapper.py` for the
 macOS/Linux launcher and `test_opengrader_wrapper_windows.py` for the
 PowerShell one. The Windows test runs under `pwsh` on any OS and is skipped
 where PowerShell isn't installed, so in practice it runs in CI

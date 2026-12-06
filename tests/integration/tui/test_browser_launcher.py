@@ -17,7 +17,7 @@ from opengrader.tui.tui import TuiApp
 from opengrader.tui.ui.screens.browser_build_screen import BrowserBuildScreen
 from opengrader.tui.ui.widgets.browser_launcher import BrowserLauncher
 
-from .fakes import DEFAULT_IMAGE_PATH
+from unit.tui.fakes import DEFAULT_IMAGE_PATH
 
 
 def _connection(root: Path) -> ServiceConnection:

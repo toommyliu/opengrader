@@ -29,7 +29,7 @@ from opengrader.tui.data.submission_files_provider import SubmissionFilesProvide
 from opengrader.tui.state import PAGE_GRADE
 from opengrader.tui.tui import TuiApp
 
-from .fakes import DEFAULT_IMAGE_PATH
+from unit.tui.fakes import DEFAULT_IMAGE_PATH
 
 _SIZE = (140, 45)
 

@@ -22,7 +22,7 @@ from opengrader.core.submissions.merge_split import record_extract_command
 from opengrader.tui.state import PAGE_GRADE
 from opengrader.tui.tui import TuiApp
 
-from .fakes import DEFAULT_IMAGE_PATH
+from unit.tui.fakes import DEFAULT_IMAGE_PATH
 
 RUBRIC = """  - **Rubric**
     - Correct (+0)
