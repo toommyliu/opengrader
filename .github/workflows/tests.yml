@@ -100,7 +100,9 @@ jobs:
           npm --prefix src/opengrader/web ci
           npm --prefix src/opengrader/web run build
       - name: Run browser flows
-        run: uv run --group browser pytest browser_tests --browser chromium --tracing=retain-on-failure --screenshot=only-on-failure
+        run: uv run --group browser pytest browser_tests --browser chromium --tracing=retain-on-failure --screenshot=only-on-failure --cov=opengrader --cov-report=
+      - name: Report coverage
+        run: echo "end-to-end tests cover $(uv run coverage report --format=total --precision=1)% of opengrader" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Upload browser failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
