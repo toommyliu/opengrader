@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+from pathlib import Path
 
 import pytest
 
@@ -242,13 +243,7 @@ def test_describe_check_says_what_was_searched_for() -> None:
 
 def _hand_font(size: int):  # noqa: ANN202
     from PIL import ImageFont
-
-    for path in ("/System/Library/Fonts/Supplemental/Bradley Hand Bold.ttf", "/System/Library/Fonts/Noteworthy.ttc"):
-        try:
-            return ImageFont.truetype(path, size)
-        except OSError:
-            continue
-    return ImageFont.load_default(size=size)
+    return ImageFont.truetype(Path(__file__).parents[2] / "fonts" / "Kalam-Bold.ttf", size)
 
 
 def _writing_boxes() -> list[tuple[int, int, int, int]]:
