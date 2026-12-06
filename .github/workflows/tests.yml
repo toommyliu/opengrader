@@ -33,13 +33,16 @@ concurrency:
 
 jobs:
   test:
-    name: Python ${{ matrix.python-version }} tests
+    name: Python ${{ matrix.python-version }} ${{ matrix.suite }} tests
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         python-version:
           - "3.12"
+        suite:
+          - unit
+          - integration
 
     steps:
       - name: Checkout repository
@@ -64,7 +67,7 @@ jobs:
         run: uv sync --frozen
 
       - name: Run test suite
-        run: uv run pytest
+        run: uv run pytest tests/${{ matrix.suite }}
 
   browser:
     name: Chromium browser flows
