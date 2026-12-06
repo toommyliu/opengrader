@@ -263,7 +263,7 @@ GitHub Actions runs both on every push and pull request to `main` ([workflow](.g
 | `cli/` | 36 | 8 | Each command's flags and output |
 | `server/` | 13 | 21 | The local service's API, workspaces, sign-in |
 | `ocr/` | 15 | 5 | Page layout detection, OCR, QR codes, bubble sheets |
-| `packaging/` | 5 | 3 | Installers, launchers, bundled dependencies |
+| `packaging/` | 4 | 4 | Installers, launchers, bundled dependencies |
 
 ## Demo
 

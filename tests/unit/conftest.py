@@ -4,6 +4,7 @@ import os
 import socket
 import subprocess
 
+import matplotlib.font_manager  # noqa: F401  Lists system fonts with fc-list the first time it loads on Linux.
 import pytest
 from fastapi.testclient import TestClient
 from textual.app import App
