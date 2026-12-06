@@ -243,7 +243,7 @@ def test_describe_check_says_what_was_searched_for() -> None:
 
 def _hand_font(size: int):  # noqa: ANN202
     from PIL import ImageFont
-    return ImageFont.truetype(Path(__file__).parents[2] / "fonts" / "Kalam-Bold.ttf", size)
+    return ImageFont.truetype(Path(__file__).parents[2] / "fonts" / "PatrickHand-Regular.ttf", size)
 
 
 def _writing_boxes() -> list[tuple[int, int, int, int]]:

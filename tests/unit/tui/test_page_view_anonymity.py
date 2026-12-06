@@ -173,7 +173,7 @@ def test_teacher_mode_reveals_the_header(workspace) -> None:
 
 def _hand_font(size: int):
     from PIL import ImageFont
-    return ImageFont.truetype(Path(__file__).parents[2] / "fonts" / "Kalam-Bold.ttf", size)
+    return ImageFont.truetype(Path(__file__).parents[2] / "fonts" / "PatrickHand-Regular.ttf", size)
 
 
 WRITING = [((500, 318), "Priya Shah", 46), ((500, 428), "302918475", 40)]
