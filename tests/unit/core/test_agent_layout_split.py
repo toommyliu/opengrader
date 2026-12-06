@@ -492,7 +492,7 @@ def test_a_written_page_is_not_blank_and_an_empty_one_is() -> None:
 def _written_class(tmp_path: Path, copies: int) -> tuple[Path, list]:
     """A class whose scan holds `copies` students' copies of one printed page,
     each with different writing, shifted and turned a little."""
-    from test_agent_writing_mask import printed_page, scanned, scribble, write_pdf
+    from unit.core.test_agent_writing_mask import printed_page, scanned, scribble, write_pdf
 
     folder = tmp_path / "quiz2"
     folder.mkdir()
@@ -520,7 +520,7 @@ def no_ocr_full_size(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_prepare_greys_out_every_students_writing(tmp_path: Path, no_ocr_full_size) -> None:
     import numpy as np
     from PIL import Image
-    from test_agent_writing_mask import is_grey
+    from unit.core.test_agent_writing_mask import is_grey
 
     folder, writing = _written_class(tmp_path, 4)
     made = prepare_layout_folder("split", folder, run_as="og-test")

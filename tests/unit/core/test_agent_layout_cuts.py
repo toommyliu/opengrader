@@ -480,7 +480,7 @@ def test_prepare_greys_out_the_writing_but_keeps_the_margin_numbers(klass: Path,
     out, the '1)' ... '4)' in the left margin are kept."""
     import numpy as np
     from PIL import Image
-    from test_agent_writing_mask import is_grey
+    from unit.core.test_agent_writing_mask import is_grey
 
     made = _prepare(klass, paper="smith_1")
     layout = read_layout(made.path)
