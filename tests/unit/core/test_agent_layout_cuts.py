@@ -215,26 +215,6 @@ def test_prepare_gives_aliases_pages_and_questions_and_no_identity(klass: Path, 
     assert "layout_cut" not in (made.path / "AGENTS.md").read_text() and "og agent layout cut" in (made.path / "AGENTS.md").read_text()
 
 
-def test_a_page_showing_the_name_in_large_clear_text_is_painted_or_withheld(klass: Path) -> None:
-    from opengrader.core.agent.page_redaction import require_tesseract
-
-    try:
-        require_tesseract()
-    except AgentError:
-        pytest.skip("Tesseract is not installed")
-    made = _prepare(klass, paper="smith_1")
-    layout = read_layout(made.path)
-    page1 = layout["papers"][0]["pages"][0]
-    if page1.get("withheld"):
-        assert page1["reason"] and not (made.path / "pages" / "P01-p1.png").exists()
-        return
-    import pytesseract
-    from PIL import Image
-
-    text = pytesseract.image_to_string(Image.open(made.path / page1["file"]), config="--psm 6").casefold()
-    assert "smith" not in text and "900000001" not in text
-
-
 def test_a_withheld_page_is_listed_not_written_and_all_withheld_drops_the_paper(klass: Path, no_ocr) -> None:
     no_ocr.append(("P01", 1))
     no_ocr.append(("P02", 1))

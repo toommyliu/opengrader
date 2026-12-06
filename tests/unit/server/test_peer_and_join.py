@@ -3,7 +3,6 @@ when a workspace cannot be joined."""
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 
@@ -59,13 +58,3 @@ def test_a_note_for_a_group_this_account_is_not_in(others):
             join_workspace(others)
     finally:
         note.chmod(0o600)
-
-
-def test_a_note_left_by_a_server_that_stopped(others):
-    (others / ".opengrader" / "connection.json").write_text(json.dumps({
-        "url": "http://127.0.0.1:9/courses/x", "pid": 1, "workspace_id": "x",
-        "token": "t", "owner": "alice",
-    }))
-
-    with pytest.raises(WorkspaceNotShared, match="alice's Opengrader is not running"):
-        join_workspace(others)

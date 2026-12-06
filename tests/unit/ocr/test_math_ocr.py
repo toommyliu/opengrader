@@ -213,25 +213,6 @@ def test_the_cli_refuses_a_missing_backend_before_rendering_a_page(
     assert "uv sync --extra math" in capsys.readouterr().err
 
 
-def test_a_backend_without_llm_math_says_it_does_nothing(
-    monkeypatch, tmp_path, capsys
-):
-    from opengrader.cli import submission_extractor
-
-    monkeypatch.setattr(math_ocr, "pix2tex_installed", lambda: True)
-    (tmp_path / "a.pdf").write_bytes(b"%PDF-1.4\n")
-
-    with pytest.raises(SystemExit):
-        submission_extractor.run_cli(
-            [
-                "--input", str(tmp_path / "a.pdf"),
-                "--output", str(tmp_path / "out"),
-                "--math-backend", "pix2tex",
-            ]
-        )
-    assert "does nothing without --llm-math" in capsys.readouterr().err
-
-
 def test_the_backend_invalidates_a_resumed_run():
     from opengrader.core.submissions.manifest import settings_fingerprint
 

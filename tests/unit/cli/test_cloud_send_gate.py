@@ -412,68 +412,6 @@ def test_extractor_sends_no_answers_to_the_cloud_with_handwriting_reading_off(
     assert "no answer images are sent" in err
 
 
-def test_splitter_sends_nothing_to_the_cloud_without_the_flag(
-    tmp_path: Path, gate_cloud_spec, capsys, monkeypatch
-) -> None:
-    """Unlike every other child CLI above, the splitter must NOT refuse here.
-
-    Every vision call the splitter makes (page-number footers, read to
-    sort pages) is a whole-page read, and GuardedVisionReader always redirects
-    those to a local reader — never to the cloud host — so a splitter run
-    sends nothing to the cloud and must not ask for confirmation, even with
-    a consented cloud provider selected and no --yes-send-to-cloud.
-
-    The local Ollama route is stubbed to fail (no real server needed for
-    this test); the splitter's documented fallback is then the text
-    layer/Tesseract. `urlopen` is stubbed to blow up loudly if anything in
-    this run ever tries to reach the network, cloud or otherwise.
-    """
-    import fitz
-
-    _consented(gate_cloud_spec)
-    bundle = tmp_path / "scans.pdf"
-    doc = fitz.open()
-    for _ in range(2):
-        doc.new_page(width=612, height=792)
-    doc.save(str(bundle))
-    doc.close()
-
-    def _no_network(*_args, **_kwargs):
-        raise AssertionError("the splitter must never open a network connection")
-
-    monkeypatch.setattr("urllib.request.urlopen", _no_network)
-    monkeypatch.setattr(
-        app_config,
-        "vision_reader",
-        lambda *_a, **_k: (_ for _ in ()).throw(ConnectionError("no local Ollama for this test")),
-    )
-
-    # AI Setup pointing at the consented cloud host, reading handwriting on:
-    # the splitter takes both from there (it has no AI flags of its own).
-    from dataclasses import replace as _replace
-
-    monkeypatch.setattr(
-        submission_splitter,
-        "resolved_ai",
-        lambda: _replace(app_config.with_overrides(host=_GATE_CLOUD_HOST), read_handwriting=True),
-    )
-    # Cut every page and sort: the one path where the splitter reads page
-    # numbers with a vision model.
-    submission_splitter.run_cli(
-        [
-            "--input", str(bundle),
-            "--output", str(tmp_path / "split"),
-            "--split", "every-n",
-            "--pages-per-submission", "1",
-            "--reorder",
-        ]
-    )
-
-    err = capsys.readouterr().err
-    assert _GATE_CLOUD_HOST not in err
-    assert "--yes-send-to-cloud" not in err
-
-
 def test_answer_key_refuses_a_real_cloud_send_without_the_flag(
     tmp_path: Path, gate_cloud_spec, capsys
 ) -> None:

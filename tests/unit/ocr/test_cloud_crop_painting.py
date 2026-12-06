@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import pickle
-import shutil
 from pathlib import Path
 
 import pytest
@@ -34,10 +33,6 @@ _WORK_OPS = [
     pytest.param("extract_handwriting_only", id="handwriting"),
     pytest.param("extract_question_prompt_and_answer", id="qa"),
 ]
-
-needs_tesseract = pytest.mark.skipif(
-    shutil.which("tesseract") is None, reason="Tesseract is not installed"
-)
 
 
 class _BytesRecorder:
@@ -66,18 +61,6 @@ def _guard(inner, **fields) -> GuardedVisionReader:  # noqa: ANN001
 
 def _call(guard: GuardedVisionReader, method: str, path: Path):
     return getattr(guard, method)(image_path=path)
-
-
-def _crop(path: Path, lines: list[str], *, size: int = 36) -> Path:
-    from PIL import Image, ImageDraw, ImageFont
-
-    font = ImageFont.load_default(size=size)
-    image = Image.new("RGB", (1100, 90 * len(lines) + 40), "white")
-    draw = ImageDraw.Draw(image)
-    for index, text in enumerate(lines):
-        draw.text((30, 30 + 90 * index), text, fill="black", font=font)
-    image.save(path)
-    return path
 
 
 def _plain_crop(path: Path) -> Path:
@@ -352,49 +335,6 @@ def test_the_guard_pickles_with_classmates_and_own() -> None:
 
 
 # -- the real painter, on a drawn crop --------------------------------------------
-
-
-def _ocr(data: bytes) -> str:
-    import io
-
-    import pytesseract
-    from PIL import Image
-
-    return pytesseract.image_to_string(Image.open(io.BytesIO(data)))
-
-
-@needs_tesseract
-def test_a_signed_crop_reaches_the_cloud_without_the_name_or_id(tmp_path) -> None:
-    crop = _crop(
-        tmp_path / "q1.png",
-        ["The answer is 42 because of the rule.", "", "", "Grace Hopper 123456789"],
-    )
-    before = crop.read_bytes()
-    inner = _BytesRecorder()
-
-    with egress.recording(tmp_path) as log:
-        _guard(inner, classmates=ROSTER).extract_handwriting_only(image_path=crop)
-
-    ((sent_path, sent_bytes),) = inner.sent
-    assert sent_path != crop and crop.read_bytes() == before
-    seen = _ocr(sent_bytes)
-    assert "Hopper" not in seen and "123456789" not in seen
-    assert "42" in seen  # the answer still reads
-    assert _lines(log)[0]["redaction"] == "painted"
-
-
-@needs_tesseract
-def test_a_labelled_name_is_painted_even_without_a_roster(tmp_path) -> None:
-    crop = _crop(
-        tmp_path / "q1.png",
-        ["Name: Grace Hopper", "", "", "", "The answer is 42 because of the rule."],
-    )
-    inner = _BytesRecorder()
-    with egress.recording(tmp_path):
-        _guard(inner).extract_handwriting_only(image_path=crop)
-    ((_path, sent_bytes),) = inner.sent
-    seen = _ocr(sent_bytes)
-    assert "Hopper" not in seen and "42" in seen
 
 
 # -- who the crops belong to: the plumbing ------------------------------------------

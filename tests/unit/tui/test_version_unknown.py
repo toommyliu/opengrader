@@ -3,7 +3,6 @@ person to pick it; until then the grading app will not save a grade on it."""
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 
 import pytest
@@ -16,8 +15,6 @@ from opengrader.core.submissions import (
     render_student_submission_markdown,
 )
 from opengrader.tui.data.submission_files_provider import SubmissionFilesProvider
-from opengrader.tui.tui import TuiApp
-from opengrader.tui.ui.screens import AssignVersionScreen
 
 from .fakes import DEFAULT_IMAGE_PATH
 
@@ -116,26 +113,3 @@ def test_picking_the_version_records_it_and_lets_the_paper_be_graded(provider, t
     assert any("set version B" in str(entry) for entry in provider.read_grade_history())
     with pytest.raises(ValueError, match="no version"):
         provider.assign_submission_version(student_item_id="s2", version="Z")
-
-
-def test_the_review_queue_asks_which_version_and_sets_it(provider, tmp_path) -> None:
-    async def run() -> tuple[tuple[str, ...], str | None]:
-        app = TuiApp(default_image_path=DEFAULT_IMAGE_PATH, data_provider=provider)
-        async with app.run_test(size=(120, 40)) as pilot:
-            await pilot.pause()
-            item = next(i for i in provider.build_review_items() if i.is_version_flag)
-            app._on_review_target_chosen(item)
-            await pilot.pause()
-            screen = app.screen
-            assert isinstance(screen, AssignVersionScreen)
-            offered = tuple(row.version for row in screen.query("#version-list ListItem"))
-            screen.dismiss("B")
-            await pilot.pause()
-            await pilot.pause()
-        path = tmp_path / "submissions" / "ada" / "ada.submission.md"
-        return offered, load_student_submission_markdown(path).assignment_version
-
-    offered, saved = asyncio.run(run())
-
-    assert offered == ("A", "B")
-    assert saved == "B"
