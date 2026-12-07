@@ -245,7 +245,9 @@ More how-tos:
 uv run pytest
 ```
 
-This runs about 305 test files in `tests/unit/`, using the scanned quizzes in `samples/` as fixtures. The browser tests drive the built web app in Chromium:
+This runs the unit tests in `tests/unit/` and the integration tests in `tests/integration/`, using the scanned quizzes in `samples/` as fixtures. An integration test starts another program (Tesseract, npm, the CLI), opens a network connection, drives the whole terminal app, or calls the web server. A test in `tests/unit/` that does any of these fails. To run one kind, pass its folder, such as `uv run pytest tests/unit`.
+
+The 32 browser tests in `browser_tests/` drive the built web app in Chromium through scan upload, answer-key import, saving and syncing grades across tabs, anonymous grading, save conflicts, CSV export, and AI rubric and grade drafts:
 
 ```bash
 uv run --group browser playwright install chromium
@@ -254,15 +256,14 @@ uv run --group browser pytest browser_tests --browser chromium
 
 GitHub Actions runs both on every push and pull request to `main` ([workflow](.github/workflows/tests.yml)).
 
-| Folder | Files | Covers |
-| --- | --- | --- |
-| `tests/unit/core/` | 147 | Answer-key parsing, scoring, PDF generation, splitting, extraction, auto-grading, AI safeguards (no names sent to the cloud), exports, backups, encryption |
-| `tests/unit/tui/` | 77 | The terminal app driven headlessly: key bindings, grading flow, screens, startup time |
-| `tests/unit/cli/` | 37 | Each command's flags and output |
-| `tests/unit/server/` | 23 | The local service's API, workspaces, sign-in |
-| `tests/unit/ocr/` | 16 | Page layout detection, OCR, QR codes, bubble sheets |
-| `tests/unit/packaging/` | 6 | Installers, launchers, bundled dependencies |
-| `browser_tests/` | 27 tests | Scan upload, answer-key import, saving and syncing grades across tabs, anonymous grading, save conflicts, CSV export, AI rubric and grade drafts |
+| Folder in `tests/unit/` and `tests/integration/` | Unit files | Integration files | Covers |
+| --- | --- | --- | --- |
+| `core/` | 144 | 24 | Answer-key parsing, scoring, PDF generation, splitting, extraction, auto-grading, AI safeguards (no names sent to the cloud), exports, backups, encryption |
+| `tui/` | 34 | 60 | The terminal app driven headlessly: key bindings, grading flow, screens, startup time |
+| `cli/` | 36 | 8 | Each command's flags and output |
+| `server/` | 13 | 21 | The local service's API, workspaces, sign-in |
+| `ocr/` | 15 | 5 | Page layout detection, OCR, QR codes, bubble sheets |
+| `packaging/` | 4 | 4 | Installers, launchers, bundled dependencies |
 
 ## Demo
 

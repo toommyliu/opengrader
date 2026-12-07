@@ -33,13 +33,16 @@ concurrency:
 
 jobs:
   test:
-    name: Python ${{ matrix.python-version }} tests
+    name: Python ${{ matrix.python-version }} ${{ matrix.suite }} tests
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         python-version:
           - "3.12"
+        suite:
+          - unit
+          - integration
 
     steps:
       - name: Checkout repository
@@ -64,7 +67,10 @@ jobs:
         run: uv sync --frozen
 
       - name: Run test suite
-        run: uv run pytest
+        run: uv run pytest tests/${{ matrix.suite }} --cov=opengrader --cov-report=
+
+      - name: Report coverage
+        run: echo "${{ matrix.suite }} tests cover $(uv run coverage report --format=total --precision=1)% of opengrader" | tee -a "$GITHUB_STEP_SUMMARY"
 
   browser:
     name: Chromium browser flows
@@ -94,7 +100,9 @@ jobs:
           npm --prefix src/opengrader/web ci
           npm --prefix src/opengrader/web run build
       - name: Run browser flows
-        run: uv run --group browser pytest browser_tests --browser chromium --tracing=retain-on-failure --screenshot=only-on-failure
+        run: uv run --group browser pytest browser_tests --browser chromium --tracing=retain-on-failure --screenshot=only-on-failure --cov=opengrader --cov-report=
+      - name: Report coverage
+        run: echo "end-to-end tests cover $(uv run coverage report --format=total --precision=1)% of opengrader" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Upload browser failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4

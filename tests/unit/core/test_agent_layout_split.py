@@ -450,26 +450,6 @@ def test_prepare_command_takes_section_and_prints_progress(klass: Path, no_ocr, 
 # -- the real redaction ----------------------------------------------------------------------------
 
 
-def test_the_real_redaction_leaves_no_readable_name(klass: Path) -> None:
-    from opengrader.core.agent.page_redaction import require_tesseract
-
-    try:
-        require_tesseract()
-    except AgentError:
-        pytest.skip("Tesseract is not installed")
-    import pytesseract
-    from PIL import Image
-
-    made = _prepare(klass)
-    layout = read_layout(made.path)
-    page = layout["pages"][0]
-    if page.get("withheld"):
-        assert page["reason"] and not (made.path / "pages" / "page-0001.png").exists()
-        return
-    text = pytesseract.image_to_string(Image.open(made.path / page["file"]), config="--psm 6").casefold()
-    assert "smith" not in text and "900000001" not in text
-
-
 def test_a_written_page_is_not_blank_and_an_empty_one_is() -> None:
     """Ink is measured on the page as rendered: thin pen strokes on a
     shrunken copy fade to grey, and every page used to read as blank."""
@@ -492,7 +472,7 @@ def test_a_written_page_is_not_blank_and_an_empty_one_is() -> None:
 def _written_class(tmp_path: Path, copies: int) -> tuple[Path, list]:
     """A class whose scan holds `copies` students' copies of one printed page,
     each with different writing, shifted and turned a little."""
-    from test_agent_writing_mask import printed_page, scanned, scribble, write_pdf
+    from unit.core.test_agent_writing_mask import printed_page, scanned, scribble, write_pdf
 
     folder = tmp_path / "quiz2"
     folder.mkdir()
@@ -520,7 +500,7 @@ def no_ocr_full_size(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_prepare_greys_out_every_students_writing(tmp_path: Path, no_ocr_full_size) -> None:
     import numpy as np
     from PIL import Image
-    from test_agent_writing_mask import is_grey
+    from unit.core.test_agent_writing_mask import is_grey
 
     folder, writing = _written_class(tmp_path, 4)
     made = prepare_layout_folder("split", folder, run_as="og-test")

@@ -86,20 +86,6 @@ def test_no_pdf_path_is_a_clean_false(tmp_path):
 
 
 @needs_ocr
-def test_identity_header_is_painted_out_for_anonymous_grading(tmp_path):
-    dest = tmp_path / "page.png"
-    entry = PageContextEntry(page_number=1, kind="response")
-    outcome = render_page_context_png(
-        _identified_pdf(tmp_path), entry, dest, redact_identity=True
-    )
-    assert outcome.ok is True
-    assert outcome.redacted is True
-    assert _row_is_redacted(dest, 150 / 792) is True
-    assert _row_is_redacted(dest, 180 / 792) is True
-    assert _row_is_redacted(dest, 600 / 792) is False
-
-
-@needs_ocr
 def test_teacher_mode_renders_the_page_untouched(tmp_path):
     dest = tmp_path / "page.png"
     entry = PageContextEntry(page_number=1, kind="response")
@@ -107,19 +93,6 @@ def test_teacher_mode_renders_the_page_untouched(tmp_path):
     assert outcome.ok is True
     assert outcome.redacted is False
     assert _row_is_redacted(dest, 150 / 792) is False
-
-
-@needs_ocr
-def test_redaction_never_covers_the_answer_being_graded(tmp_path):
-    dest = tmp_path / "page.png"
-    entry = PageContextEntry(
-        page_number=1, kind="response", highlights=((0.0, 0.15, 1.0, 0.5),)
-    )
-    outcome = render_page_context_png(
-        _identified_pdf(tmp_path), entry, dest, redact_identity=True
-    )
-    assert outcome.ok is True
-    assert _row_is_redacted(dest, 0.30) is False
 
 
 def test_a_page_is_refused_when_the_header_cannot_be_located(tmp_path, monkeypatch):

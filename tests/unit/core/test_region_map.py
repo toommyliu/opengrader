@@ -439,17 +439,6 @@ def test_a_missing_assignment_is_refused_by_name(tmp_path: Path) -> None:
         blank_region_map(tmp_path / "nowhere.pdf")
 
 
-def test_proposal_returns_a_map_bound_to_the_assignment(assignment: Path) -> None:
-    proposal = __import__(
-        "opengrader.core.region_map", fromlist=["propose_region_map"]
-    ).propose_region_map(assignment, dpi=100)
-
-    assert verify_region_map(proposal.region_map, assignment).ok
-    assert proposal.region_map.source_pages == 2
-    for question in proposal.region_map.questions:
-        assert question.confidence is not None
-
-
 def test_from_qa_fills_points_and_types(assignment: Path, tmp_path: Path) -> None:
     from opengrader.core.qa_file import parse_qa_markdown
 

@@ -12,7 +12,7 @@ from opengrader.tui.make_workspace import (
     plan_workspace,
 )
 
-from .test_launch_prepare import _QA_TEXT, _add_submission
+from integration.tui.test_launch_prepare import _QA_TEXT, _add_submission
 
 
 def _assignment(folder: Path, title: str = "Quiz", *, read: bool = True) -> Path:
