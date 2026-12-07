@@ -265,6 +265,8 @@ GitHub Actions runs both on every push and pull request to `main` ([workflow](.g
 | `ocr/` | 15 | 5 | Page layout detection, OCR, QR codes, bubble sheets |
 | `packaging/` | 4 | 4 | Installers, launchers, bundled dependencies |
 
+[docs/load-test.md](docs/load-test.md) times processing and grading for classes of 100 and 500 students, and shows how to rerun it with `scripts/load-test/run.sh`.
+
 ## Demo
 
 Demo video (4.5 min, narrated):
